@@ -1,15 +1,17 @@
-# Lints this repo's GitHub Actions (workflows, dependabot.yml) for security
-# problems: template injection, excessive permissions, unpinned actions,
-# dangerous triggers.
+# Lints this repo's GitHub Actions (workflows, dependabot.yml) and the
+# pre-commit config for security problems: template injection, excessive
+# permissions, unpinned actions, dangerous triggers, archived repos.
 name: zizmor
 on:
   pull_request:
     paths:
       - ".github/**"
+      - ".pre-commit-config.yaml"
   push:
     branches: [main]
     paths:
       - ".github/**"
+      - ".pre-commit-config.yaml"
 permissions: {}
 jobs:
   zizmor:

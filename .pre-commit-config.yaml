@@ -40,6 +40,8 @@ repos:
     rev: v3.1.1
     hooks:
       - id: prettier
+        # The archived mirror's entry listed the files it changed; this one's doesn't.
+        args: [--list-different]
   # The hooks overhead supplies, at the versions it pins: the commit message
   # policy in AGENTS.md (a conventional-commit subject and the `Changelog:`
   # trailer rules), buildifier, yamlfmt, typos and actionlint. They run
