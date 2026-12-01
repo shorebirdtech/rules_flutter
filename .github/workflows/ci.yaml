@@ -96,6 +96,8 @@ env:
 # Windows (45 at most, plugin_example on Linux) and 180 on macOS (95 for
 # plugin_example); 90 for a deep run on Linux, which downloads Gradle and its
 # Maven artifacts (about 1 GB) and builds the host's APKs.
+permissions:
+  contents: read
 jobs:
   unit-tests:
     name: Unit tests
@@ -172,7 +174,12 @@ jobs:
         if: contains(format(' {0} ', matrix.workspaces), ' e2e/external_module ')
         run: bazel run //tools/consumer_archive
       - name: bazel run @overhead//locks:check -- ${{ matrix.workspaces }}
-        run: bazel run @overhead//locks:check -- ${{ matrix.workspaces }}
+        env:
+          WORKSPACES: ${{ matrix.workspaces }}
+        # Space-separated, one argument each. Linux and macOS only: bash.
+        run: |
+          read -ra workspaces <<<"$WORKSPACES"
+          bazel run @overhead//locks:check -- "${workspaces[@]}"
   # A module that depends on rules_flutter must be able to list all of it, as
   # tools and IDE plugins do with `@rules_flutter//...`, from the release
   # archive it gets. Development tooling
@@ -294,7 +301,7 @@ jobs:
       locks: ${{ steps.matrix.outputs.locks }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d # v1
+      - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d # v1.8.1
       - name: Build the E2E and lock check matrices
         id: matrix
         run: dart run tools/ci_matrix/ci_matrix.dart >> "$GITHUB_OUTPUT"
@@ -380,7 +387,10 @@ jobs:
       # tests of one tag where it runs only those on the system.
       - name: bazel test ${{ matrix.flags }} ${{ matrix.targets }} (e2e/${{ matrix.workspace }})
         working-directory: e2e/${{ matrix.workspace }}
-        run: bazel test ${{ matrix.flags }} ${{ matrix.targets }}
+        # The matrix is the plan job's output of tools/ci_matrix at this commit,
+        # not event data. Kept inline: Windows runs this under pwsh, which
+        # does not split an environment variable into arguments as bash does.
+        run: bazel test ${{ matrix.flags }} ${{ matrix.targets }} # zizmor: ignore[template-injection] matrix from tools/ci_matrix; pwsh on Windows
       # `bazel coverage` of a flutter_test, which `bazel test` never reaches:
       # the merged report names the sources of the test's package and of a
       # library in another by their workspace paths, and
