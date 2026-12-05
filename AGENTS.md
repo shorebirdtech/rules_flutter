@@ -110,3 +110,13 @@ your change caused it.
 
 Platform rules follow the two-tier pattern: a convenience macro (tier 1) over
 composable rules (tier 2).
+
+## Fork and landing
+
+- This is a GitHub fork of aran/rules_flutter: pass `-R shorebirdtech/rules_flutter` to every `gh` command, or it acts on upstream.
+- A PR lands once a maintainer comments `lgtm`: `gh pr merge <N> -R shorebirdtech/rules_flutter --admin --squash --match-head-commit <sha>`. No review bot serves this repo.
+- A sync from upstream lands with `--merge`, never `--squash`.
+
+## Assets
+
+- To bundle a package's file under another key, set `flutter_pub_member`'s `bundle_paths`; never symlink the file into the spoke at that path (a link moves a shader's include dir and can write through a `path:` package's links into the user's checkout).
