@@ -35,7 +35,7 @@ bazel test //...
 bazel test //... --config=deep   # before a merge, and in a Flutter version bump
 ```
 
-Tests tagged `deep` are left out of a plain `bazel test` (`.bazelrc`), from building as well as from running, and so are the targets only they build, which carry the tag too: a test only filtered out of running would still be built, and its downloads fetched. They are the heavy ones, or ones only a toolchain bump can break: today, the outline-cutoff tests of `//flutter/tests/outline_fixture` under each supported Dart release but the default's, each of which fetches another Flutter SDK (about 330 MB); and `//tools/dev_tool:source_watcher_fs_test`, the one dev tool test over the platform's real file watcher, whose verdict rests on the OS delivering file events in time (macOS FSEvents stops delivering for a minute or more while other processes write heavily, as a plain `bazel test //...` does, so run it on a machine left to itself). CI runs them in its weekly run.
+Tests tagged `deep` are left out of a plain `bazel test` (`.bazelrc`), from building as well as from running, and so are the targets only they build, which carry the tag too: a test only filtered out of running would still be built, and its downloads fetched. They are the heavy ones, or ones only a toolchain bump can break: today, the outline-cutoff tests of `//flutter/tests/outline_fixture` under each supported Dart release but the default's, each of which fetches another Flutter SDK (about 330 MB); and `//tools/dev_tool:source_watcher_fs_test`, the one dev tool test over the platform's real file watcher, whose verdict rests on the OS delivering file events in time (macOS FSEvents stops delivering for a minute or more while other processes write heavily, as a plain `bazel test //...` does, so run it on a machine left to itself). CI runs them when the workflow is run by hand (§ "What CI covers").
 
 ### Proving analysis covers a file
 
@@ -1087,7 +1087,7 @@ well, so a command that names one passes `--config=machine`. Only
 ### What CI covers
 
 The `E2E (<workspace>, <runner>)` jobs and `Custom engine (stand-in checkout)`
-run on pushes to main, weekly, and when the workflow is run by hand (Actions >
+run on pushes to main and when the workflow is run by hand (Actions >
 CI > Run workflow, or `gh workflow run ci.yaml --ref <branch>`); pull requests
 skip them. They are most of CI's runner time, each rebuilding its workspace
 from scratch. A pull request whose change they would catch (a rule, a
@@ -1113,7 +1113,7 @@ and custom engine jobs not on pull requests, above):
   tag (`testsTagged`), not the targets, so a test given the tag runs in CI
   without a table edit, and a tag that no BUILD file of the module has fails
   the plan;
-- weekly only, `bazel test --config=deep --test_tag_filters=deep --build_tests_only //...`
+- when run by hand only, `bazel test --config=deep --test_tag_filters=deep --build_tests_only //...`
   in each e2e workspace that has `deep` tests, on Linux (the `E2E deep` jobs,
   below).
 
@@ -1154,7 +1154,7 @@ finds a gap before a push.
 | `desktop_example` | Linux, Windows | Tier-2 Linux rules on Linux, Tier-2 Windows rules on Windows | macOS: its targets are Linux-only or Windows-only |
 | `packages` (`//package_assets/...`) | Linux, macOS | on Linux the package link hooks over a release compile's recorded uses (platform-neutral, run once, on the cheapest runner); on macOS a hand-linked code asset and a data asset on the app's own package, loaded by the macOS app | Windows: the same again |
 
-The `E2E deep` jobs run on the weekly schedule only, one per workspace whose
+The `E2E deep` jobs run only when the workflow is run by hand, one per workspace whose
 table entry has a `deep` field saying what its run exercises. The `deep` tier
 is left out of the jobs above, and these are the only tests of a real Gradle
 build consuming our Android add-to-app output. They run on Linux because a
@@ -1162,7 +1162,7 @@ Gradle host needs only the JDK and the Android SDK, which Bazel downloads on any
 host. The plan fails when a workspace has a `deep`-tagged target and no `deep`
 entry, or an entry and no such target.
 
-| Workspace | What the weekly deep run adds |
+| Workspace | What the deep run adds |
 |---|---|
 | `plugin_example` | `gradle_host_test`: a Gradle-built host app, offline, against the debug, profile and release repositories of the module, with each APK's native libraries per ABI, dexed plugin classes and merged manifest checked; `gradle_module_metadata_live_test`: the pinned Gradle module metadata against the live Maven repositories |
 | `custom_engine` | `gradle_host_test`: a Gradle-built host app, offline, against the stand-in engine's module, whose APK must carry the module repository's `libflutter.so` |

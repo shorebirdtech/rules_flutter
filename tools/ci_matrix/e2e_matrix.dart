@@ -17,7 +17,7 @@
 ///
 /// The `deep` tier (each workspace's `.bazelrc`) is not in a plain
 /// `bazel test //...`, so the runs above never reach it. A workspace with
-/// `deep` targets says in [E2eEntry.deep] what its weekly run of them
+/// `deep` targets says in [E2eEntry.deep] what its run of them
 /// exercises, and the `E2E deep` job runs them; one with `deep` targets and no
 /// such entry fails the `plan` job.
 library;
@@ -77,7 +77,7 @@ class E2eEntry {
   final Map<Os, String> testsTagged;
 
   /// What the module's `deep`-tagged tests exercise that nothing else in CI
-  /// does, when the weekly `E2E deep` job runs them; null for an entry with
+  /// does, when the `E2E deep` job runs them; null for an entry with
   /// none. They run on Linux only: the job has no other system's setup, and
   /// what they need (a JDK, the Android SDK) Bazel downloads on any host, so
   /// the cheapest runner will do.
@@ -506,7 +506,7 @@ List<Map<String, String>> matrixInclude(List<E2eEntry> table) => [
         },
 ];
 
-/// The modules the weekly `E2E deep` job runs, as the `include` list of a
+/// The modules the `E2E deep` job runs, as the `include` list of a
 /// GitHub Actions matrix, in table order.
 List<Map<String, String>> deepInclude(List<E2eEntry> table) => [
   for (final entry in table)

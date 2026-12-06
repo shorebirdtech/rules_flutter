@@ -2,12 +2,12 @@
 #
 # Runs repo-root tests (Starlark unit tests, the pre-commit hooks) on every
 # push and pull request, the e2e tests on pushes to main (not on pull requests:
-# the note below), and everything weekly, when it also runs the `deep` tier of
-# the root and of the e2e workspaces that have one. Each e2e workspace runs on the
+# the note below), and everything when run by hand, when it also runs the `deep`
+# tier of the root and of the e2e workspaces that have one. Each e2e workspace runs on the
 # operating systems where it exercises something no other job does; the `plan`
 # job reads which, and why, from tools/ci_matrix/e2e_matrix.dart.
 #
-# The E2E jobs and `custom-engine` run on pushes to main, weekly, and when the
+# The E2E jobs and `custom-engine` run on pushes to main and when the
 # workflow is run by hand (Actions > CI > Run workflow, or `gh workflow run
 # ci.yaml --ref <branch>`), not on pull requests: they take most of CI's
 # runner time and rebuild each workspace from scratch, and a pull request's
@@ -23,12 +23,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # The jobs of a push to main, E2E included, on any branch.
+  # The jobs of a push to main, E2E included, and the `deep` tier, on any
+  # branch.
   workflow_dispatch:
-  # Weekly, to catch breakage from outside: a new runner image, Bazel, or a
-  # dependency that moved.
-  schedule:
-    - cron: "0 9 * * 1"
 # A new push to a pull request or branch cancels its older runs. On main every
 # run gets its own group and runs to the end, so each commit there is tested.
 concurrency:
@@ -123,9 +120,10 @@ jobs:
           cache-save: false
       - name: bazel test //...
         run: bazel test //...
-      # The `deep` tier (.bazelrc): weekly, since its tests fetch extra SDKs.
+      # The `deep` tier (.bazelrc): when run by hand, since its tests fetch
+      # extra SDKs.
       - name: bazel test //... --config=deep
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'workflow_dispatch'
         run: bazel test //... --config=deep
   # Every hook in .pre-commit-config.yaml, over every file, with the prek
   # overhead pins, as a commit runs them: one build puts overhead's tools in
@@ -318,7 +316,7 @@ jobs:
         id: matrix
         run: dart run tools/ci_matrix/ci_matrix.dart >> "$GITHUB_OUTPUT"
   # The `deep` tier (each workspace's .bazelrc) of the e2e workspaces that have
-  # one, weekly like the root's (`Unit tests`). The `deep` tests are not in the
+  # one, when run by hand like the root's (`Unit tests`). The `deep` tests are not in the
   # jobs above, which run a plain `bazel test //...`. They are the only tests of
   # a real Gradle build consuming our Android add-to-app output. Linux only: a
   # Gradle host needs the JDK and Android SDK Bazel downloads, and the table
@@ -328,7 +326,7 @@ jobs:
   e2e-deep:
     name: E2E deep (${{ matrix.workspace }}, ubuntu-latest)
     needs: plan
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
