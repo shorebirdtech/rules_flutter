@@ -6,6 +6,13 @@
 # operating systems where it exercises something no other job does; the `plan`
 # job reads which, and why, from tools/ci_matrix/e2e_matrix.dart.
 #
+# The E2E jobs and `custom-engine` run on pushes to main, weekly, and when the
+# workflow is run by hand (Actions > CI > Run workflow, or `gh workflow run
+# ci.yaml --ref <branch>`), not on pull requests: they take most of CI's
+# runner time and rebuild each workspace from scratch, and a pull request's
+# checks are the rest. Run the workflow by hand on a branch whose change needs
+# them before it lands. docs/TESTING.md, "What CI covers".
+#
 # No job checks out rules_dart: every workspace fetches it as its MODULE.bazel
 # says, from the registry. Local sibling overrides live in gitignored `.bazelrc.user` files, which never
 # exist on a runner.
@@ -15,6 +22,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Every job, E2E included, on any branch.
+  workflow_dispatch:
   # Weekly, to catch breakage from outside: a new runner image, Bazel, or a
   # dependency that moved.
   schedule:
@@ -269,6 +278,8 @@ jobs:
   # tool's custom_engine_e2e_test builds and checks them.
   custom-engine:
     name: Custom engine (stand-in checkout)
+    # Not on pull requests (the note at the top).
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     timeout-minutes: 150
     steps:
@@ -338,6 +349,8 @@ jobs:
     # entries of one module are two names.
     name: E2E (${{ matrix.workspace }}${{ matrix.targets != '//...' && format(' {0}', matrix.targets) || '' }}, ${{ matrix.os }})
     needs: plan
+    # Not on pull requests (the note at the top).
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
     # Cold, a workspace fetches its own Flutter SDK, engine and toolchains.
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 180 || 90 }}

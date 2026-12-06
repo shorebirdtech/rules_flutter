@@ -1086,7 +1086,16 @@ well, so a command that names one passes `--config=machine`. Only
 
 ### What CI covers
 
-`.github/workflows/ci.yaml` runs, on every push and pull request:
+The `E2E (<workspace>, <runner>)` jobs and `Custom engine (stand-in checkout)`
+run on pushes to main, weekly, and when the workflow is run by hand (Actions >
+CI > Run workflow, or `gh workflow run ci.yaml --ref <branch>`); pull requests
+skip them. They are most of CI's runner time, each rebuilding its workspace
+from scratch. A pull request whose change they would catch (a rule, a
+toolchain, a bump) runs the workflow by hand on its branch before it lands, or
+the workspaces locally (§ "Quick reference: what to test when").
+
+`.github/workflows/ci.yaml` runs, on every push and pull request (the E2E
+and custom engine jobs on pushes to main only, above):
 
 - `bazel test //...` in the repository root (Linux);
 - `bazel run @overhead//locks:check` (on macOS for the workspaces with Apple
