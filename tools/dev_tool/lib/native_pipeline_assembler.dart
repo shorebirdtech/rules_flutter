@@ -498,7 +498,7 @@ class NativePipelineAssembler {
       // compiler starts in. A source-assembled (codegen) app, or one whose
       // `main` sits outside its package's `lib/`, mounts `filesystemRoots`
       // under the `org-dartlang-app` scheme; a plain app has none —
-      // `e2e/macos_example`'s `:app_flutter` dev config carries
+      // `e2e/apps/macos_example`'s `:app_flutter` dev config carries
       // `filesystemRoots: []`, and `NativeCompilerConfig` gates the scheme flag
       // on that list — so a scheme URI would resolve to nothing there. The
       // build's registrant lives under the output directory of the app's own
@@ -788,7 +788,7 @@ class NativePipelineAssembler {
       compilationMode: 'dbg',
       extraArgs: _launchArgs,
     );
-    final queried = await host.bazel.cqueryFlutterAppLabel(
+    final queried = await host.bazel.cqueryFlutterAppLabels(
       target,
       workspace: workspace,
       compilationMode: 'dbg',
@@ -797,7 +797,7 @@ class NativePipelineAssembler {
     final resolved = resolveAssetsDir(
       info: _info,
       candidates: candidates,
-      queriedLabel: queried,
+      queriedLabels: queried,
       target: target,
       appliedArgs: _launchArgs,
     );
@@ -994,7 +994,10 @@ class NativePipelineAssembler {
     NativeLibsWatch? nativeLibs,
   ) async {
     final scratch = await createTempDir('flutter_hot_patch_');
-    await host.teardown.add(() => deleteTempDir(scratch));
+    await host.teardown.add(
+      () => deleteTempDir(scratch),
+      what: 'deleting ${scratch.path}',
+    );
     final NativeHotPatcher? armed;
     try {
       armed = await NativeHotPatcher.arm(
@@ -1061,7 +1064,10 @@ class NativePipelineAssembler {
   /// rewritten copy is immutable once written.
   Future<String> _stablePackageConfig(String buildEmitted) async {
     final dir = await createTempDir('flutter_pkgcfg_');
-    await host.teardown.add(() => deleteTempDir(dir));
+    await host.teardown.add(
+      () => deleteTempDir(dir),
+      what: 'deleting ${dir.path}',
+    );
     final stabilized = stabilizePackageRoots(buildEmitted, into: dir);
     logger.info({
       'message': 'package_roots_stabilized',
@@ -1113,7 +1119,7 @@ class NativePipelineAssembler {
       packageConfig: packageConfig,
     );
     await fs.start();
-    await host.teardown.add(fs.shutdown);
+    await host.teardown.add(fs.shutdown, what: 'the frontend server');
 
     final initialResult = await fs.compile(pipeline.entrypoint);
     if (!initialResult.success) {

@@ -94,7 +94,10 @@ class DeviceLauncher {
 
     // Before the launch, not after it: the session's own disposer comes only
     // once the launch and the VM-service connect have both finished.
-    await host.teardown.add(device.abandonLaunch);
+    await host.teardown.add(
+      device.abandonLaunch,
+      what: 'the launch on ${device.name}',
+    );
     final AppInstance appInstance;
     try {
       appInstance = await device.launch(appFile, onLog: logSink);
@@ -348,6 +351,22 @@ class DeviceLauncher {
     if (plan.startPaused && vmClient != null) {
       switch (await vmClient.waitUntilPausedAtStart()) {
         case StartPausedState.pausedAtStart:
+          // Only the root is to wait for the debugger; see
+          // [VmServiceClient.releaseIsolatesStartedLater].
+          try {
+            await vmClient.releaseIsolatesStartedLater();
+          } catch (e) {
+            plan.logger.severe({
+              'message': 'start_paused_holds_every_isolate',
+              'text':
+                  'Could not tell the app on ${device.name} to stop holding '
+                  'new isolates at their start ($e). Once resumed, every '
+                  'isolate it starts (Isolate.run included) holds at '
+                  'PauseStart until a debugger resumes it too.',
+              'device': device.name,
+              'error': '$e',
+            });
+          }
           plan.logger.info({
             'message': 'start_paused',
             'text':
@@ -416,7 +435,10 @@ class DeviceLauncher {
     // out that minute before the session loop existed.
     unawaited(deviceSession.waitUntilDrivable(host.protocol));
 
-    await host.teardown.add(() => deviceSession.shutdown(host.protocol));
+    await host.teardown.add(
+      () => deviceSession.shutdown(host.protocol),
+      what: 'the $appId session',
+    );
     return deviceSession;
   }
 }

@@ -21,10 +21,17 @@ void main() {
             rulesDart: false,
           );
           final os = windows ? Os.windows : Os.linux;
+          final runs = [
+            for (final e in e2eEntries)
+              if (e.runs.containsKey(os)) e.module,
+          ];
+          // A module's entries run together, in the order the module first
+          // appears in the matrix.
           expect(items.map((i) => i.folder).toList(), [
             if (!windows) '.',
-            for (final e in e2eEntries)
-              if (e.runs.containsKey(os)) 'e2e/${e.module}',
+            for (final module in {...runs})
+              for (final m in runs)
+                if (m == module) 'e2e/$module',
           ]);
         }
       },
@@ -50,21 +57,27 @@ void main() {
 
     test('gives a module the flags and targets of its entry', () {
       final items = flutterItems(
-        parse(['--windows', '--folders=e2e/plugin_example']),
+        parse(['--windows', '--folders=e2e/packages']),
         rulesDart: false,
       );
-      expect(items.single.bazelArgs, [
-        'test',
-        '--test_output=errors',
-        '--build_tests_only',
-        '--test_tag_filters=windows_host',
-        '//...',
+      // One item per entry of the module that runs on the system, each with
+      // the flags and targets of its entry.
+      expect(items.map((i) => i.bazelArgs), [
+        ['test', '--test_output=errors', '//codegen/...'],
+        [
+          'test',
+          '--test_output=errors',
+          '--build_tests_only',
+          '--test_tag_filters=windows_host',
+          '//plugin_example/...',
+        ],
+        ['test', '--test_output=errors', '//ffi_example/...'],
       ]);
     });
 
     test('--rules-dart overrides rules_dart, and overhead in the root', () {
       final items = flutterItems(
-        parse(['--folders=.,e2e/hello_world', '--rules-dart=x']),
+        parse(['--folders=.,e2e/apps', '--rules-dart=x']),
         rulesDart: true,
       );
       expect(

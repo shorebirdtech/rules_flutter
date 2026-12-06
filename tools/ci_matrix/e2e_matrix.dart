@@ -48,6 +48,7 @@ class E2eEntry {
     this.runs = const {},
     this.skips = const {},
     this.testsTagged = const {},
+    this.symlinks,
     this.deep,
   });
 
@@ -76,6 +77,16 @@ class E2eEntry {
   /// `.bazelrc` leaves it out of every run.)
   final Map<Os, String> testsTagged;
 
+  /// What a second Windows job of the entry, with symlinks and runfiles on
+  /// ([symlinkStartup], [symlinkFlags]), exercises that the entry's ordinary
+  /// Windows job does not; null for an entry with no such job. Bazel on Windows
+  /// copies each action input and builds no runfiles tree by default, so the
+  /// ordinary job never meets a link; with symlinks enabled an input is a
+  /// symlink or a junction, and a tool that copies it can fail where macOS and
+  /// Linux never do. Only an entry that [runs] on Windows has one, with the
+  /// same targets and tests as that job.
+  final String? symlinks;
+
   /// What the module's `deep`-tagged tests exercise that nothing else in CI
   /// does, when the weekly `E2E deep` job runs them; null for an entry with
   /// none. They run on Linux only: the job has no other system's setup, and
@@ -99,6 +110,21 @@ class E2eEntry {
   ];
 }
 
+/// The startup options of the Windows job with symlinks, which come before the
+/// command: real symlinks instead of copies, which needs Developer Mode, on
+/// in GitHub's Windows runner images.
+const symlinkStartup = '--windows_enable_symlinks';
+
+/// The flags of the Windows job with symlinks, besides the entry's own: a
+/// runfiles tree, where Bazel on Windows writes only manifests by default.
+const symlinkFlags = ['--enable_runfiles'];
+
+const _windowsSymlinks =
+    'the Windows job with real symlinks and junctions as action inputs '
+    '(`--windows_enable_symlinks`, a runfiles tree), where Windows copies '
+    'by default: the tools that copy an input, and the dev tool\'s staging of '
+    'a bundle, read a link';
+
 const _appleOnly =
     'every test is target_compatible_with macOS: it builds Apple bundles, '
     'which no other host can analyse';
@@ -116,9 +142,9 @@ const _customEngineJob =
     'with the stand-in checkout through the dev tool e2e test, on macOS';
 
 const e2eEntries = <E2eEntry>[
-  // The minimal consumer module (upstream's BCR presubmit module). Each job is
-  // its toolchain resolving on that host, with none of the modules a fuller
-  // workspace declares to hide a gap. About a minute each.
+  // The minimal consumer module, resolving its toolchain on each host with
+  // none of the modules a fuller workspace declares to hide a gap. About a
+  // minute each.
   E2eEntry(
     'smoke',
     runs: {
@@ -173,9 +199,21 @@ const e2eEntries = <E2eEntry>[
     },
     skips: {Os.windows: 'platform-neutral; Linux runs it'},
   ),
-  // Also the one job per system that saves the repository cache (ci.yaml).
+  // hello_world, the module's root package and the packages below it that are
+  // its own. Also the one job per system that saves the repository cache, and
+  // on Linux the coverage step (ci.yaml), both found by `//coverage/...`.
   E2eEntry(
-    'hello_world',
+    'apps',
+    patterns: [
+      '//:all',
+      '//asserts_dep/...',
+      '//asserts_violation_dep/...',
+      '//asset_keys/...',
+      '//coverage/...',
+      '//dart_plugin/...',
+      '//data_dep/...',
+    ],
+    symlinks: _windowsSymlinks,
     runs: {
       Os.macos:
           'Tier-1 flutter_macos_app and flutter_ios_app over the `flutter '
@@ -196,9 +234,11 @@ const e2eEntries = <E2eEntry>[
   ),
   // The codegen, gen-l10n and golden tests here are platform-neutral and ride
   // along; what each system adds is how its flutter_tester loads a native
-  // library, which only this workspace tests.
+  // library, which only these tests check.
   E2eEntry(
-    'codegen',
+    'packages',
+    patterns: ['//codegen/...'],
+    symlinks: _windowsSymlinks,
     runs: {
       Os.macos:
           'Native Assets under the macOS flutter_tester (a .dylib by runfiles '
@@ -216,7 +256,9 @@ const e2eEntries = <E2eEntry>[
     },
   ),
   E2eEntry(
-    'plugin_example',
+    'packages',
+    patterns: ['//plugin_example/...'],
+    symlinks: _windowsSymlinks,
     runs: {
       Os.macos:
           'pub plugins\' Apple implementations (SwiftPM path_provider_foundation, '
@@ -233,7 +275,7 @@ const e2eEntries = <E2eEntry>[
           'APK, whose AAR resources are the longest paths aapt2 opens on a '
           'Windows host (ci.yaml, `D:/b`). Its other Android targets add '
           'nothing here: android_example\'s Windows job builds Android on a '
-          'Windows host, and this workspace\'s Linux and macOS jobs build its '
+          'Windows host, and this package\'s Linux and macOS jobs build its '
           'plugins\' Android side',
     },
     // Tagged `windows_host`: the bundle and its plugin's link libraries, and
@@ -248,27 +290,31 @@ const e2eEntries = <E2eEntry>[
         'metadata against the live Maven repositories',
   ),
   E2eEntry(
-    'ffi_example',
+    'packages',
+    patterns: ['//ffi_example/...'],
+    symlinks: _windowsSymlinks,
     runs: {
       Os.macos:
           'native_deps libraries and Native Assets code assets linked by the '
           'Apple toolchain into the macOS .app\'s Frameworks and the iOS '
-          'simulator bundle, and, in //plugin_class, a flutter_plugin that '
-          'carries native_deps with a dart_plugin_class, statically linked '
-          'into the iOS app',
+          'simulator bundle, and, in //ffi_example/plugin_class, a '
+          'flutter_plugin that carries native_deps with a dart_plugin_class, '
+          'statically linked into the iOS app',
       Os.linux:
           'native_deps libraries and Native Assets code assets as ELF shared '
           'libraries (with -ldl) in the Linux bundle\'s lib/, and, in '
-          '//plugin_class, a flutter_plugin that carries native_deps with a '
-          'dart_plugin_class, its library bundled into the app',
+          '//ffi_example/plugin_class, a flutter_plugin that carries '
+          'native_deps with a dart_plugin_class, its library bundled into the '
+          'app',
       Os.windows:
           'native_deps libraries and Native Assets code assets as DLLs beside '
-          'the Windows bundle\'s .exe; //plugin_class builds no Windows '
-          'bundle, and its platform-neutral targets build here too',
+          'the Windows bundle\'s .exe; //ffi_example/plugin_class builds no '
+          'Windows bundle, and its platform-neutral targets build here too',
     },
   ),
   E2eEntry(
-    'web_example',
+    'apps',
+    patterns: ['//web_example/...'],
     runs: {
       Os.linux:
           'the web bundle\'s variants (wasm with JS fallback, wasm-only, '
@@ -308,7 +354,9 @@ const e2eEntries = <E2eEntry>[
     skips: {Os.macos: _webElsewhere, Os.windows: _webElsewhere},
   ),
   E2eEntry(
-    'android_example',
+    'apps',
+    patterns: ['//android_example/...'],
+    symlinks: _windowsSymlinks,
     runs: {
       Os.linux:
           'Android app variants (a second app, permissions, the Bazel-generated '
@@ -326,7 +374,8 @@ const e2eEntries = <E2eEntry>[
     },
   ),
   E2eEntry(
-    'cross_compile_example',
+    'apps',
+    patterns: ['//cross_compile_example/...'],
     runs: {
       Os.macos:
           'the Linux bundle cross-compiled from a Mac: the macOS-to-Linux C++ '
@@ -340,7 +389,8 @@ const e2eEntries = <E2eEntry>[
     },
   ),
   E2eEntry(
-    'macos_example',
+    'apps',
+    patterns: ['//macos_example/...'],
     runs: {
       Os.macos:
           'macOS-only features: app extensions and App Intents, team signing, '
@@ -355,7 +405,9 @@ const e2eEntries = <E2eEntry>[
   // `bazel test` (docs/TESTING.md, "What a test needs from the machine"). The
   // Linux and web tests need none of these, on the pinned Linux runtime.
   E2eEntry(
-    'integration_test',
+    'apps',
+    patterns: ['//integration_test/...'],
+    symlinks: _windowsSymlinks,
     runs: {
       Os.macos:
           'the integration test rules building: the bootstrap, the variant of '
@@ -371,7 +423,8 @@ const e2eEntries = <E2eEntry>[
     },
   ),
   E2eEntry(
-    'ios_example',
+    'apps',
+    patterns: ['//ios_example/...'],
     runs: {
       Os.macos:
           'iOS-only features: app extensions and App Intents, Info.plist and '
@@ -381,7 +434,8 @@ const e2eEntries = <E2eEntry>[
     skips: {Os.linux: _appleOnly, Os.windows: _appleOnly},
   ),
   E2eEntry(
-    'multi_window_example',
+    'apps',
+    patterns: ['//multi_window_example/...'],
     runs: {
       Os.macos:
           'a hand-written runner with two windows on one FlutterEngineGroup '
@@ -395,7 +449,8 @@ const e2eEntries = <E2eEntry>[
   // it checks does not depend on the OS it runs on. Only a Mac can analyse the
   // iOS targets among them.
   E2eEntry(
-    'asset_bundle',
+    'packages',
+    patterns: ['//asset_bundle/...'],
     runs: {
       Os.macos:
           'every asset a pubspec declares reaching the flutter_assets/ tree '
@@ -419,7 +474,9 @@ const e2eEntries = <E2eEntry>[
   // target is compatible with its own OS only, so each runner skips the
   // other's targets and nothing is analysed on the wrong host.
   E2eEntry(
-    'desktop_example',
+    'apps',
+    patterns: ['//desktop_example/...'],
+    symlinks: _windowsSymlinks,
     runs: {
       Os.linux:
           'Tier-2 Linux rules: the `flutter create` GTK runner, and the '
@@ -467,6 +524,18 @@ List<String> matrixProblems(List<E2eEntry> table, Iterable<String> found) {
         problems.add('$name is skipped on ${os.name} without a reason');
       }
     }
+    if (entry.symlinks case final purpose?) {
+      if (!entry.runs.containsKey(Os.windows)) {
+        problems.add(
+          '$name has a Windows job with symlinks but does not run on windows',
+        );
+      } else if (purpose.trim().isEmpty) {
+        problems.add(
+          '$name runs on windows with symlinks without saying what that '
+          'exercises that its ordinary Windows job does not',
+        );
+      }
+    }
     final systems = <String, Os>{};
     for (final MapEntry(key: os, value: purpose) in entry.runs.entries) {
       final first = systems.putIfAbsent(purpose.trim(), () => os);
@@ -493,17 +562,31 @@ List<String> matrixProblems(List<E2eEntry> table, Iterable<String> found) {
 }
 
 /// The jobs of [table] as the `include` list of a GitHub Actions matrix, in
-/// table order, one per entry and system it runs on.
+/// table order, one per entry and system it runs on, each entry's Windows job
+/// with symlinks (its [E2eEntry.symlinks]) after its ordinary jobs.
+///
+/// `startup` holds the startup options a job gives Bazel before the command,
+/// which no `flags` can: empty except for a job with symlinks.
 List<Map<String, String>> matrixInclude(List<E2eEntry> table) => [
-  for (final entry in table)
+  for (final entry in table) ...[
     for (final os in Os.values)
       if (entry.runs.containsKey(os))
         {
           'workspace': entry.module,
           'os': os.runner,
+          'startup': '',
           'flags': entry.flagsOn(os).join(' '),
           'targets': entry.patterns.join(' '),
         },
+    if (entry.symlinks != null)
+      {
+        'workspace': entry.module,
+        'os': Os.windows.runner,
+        'startup': symlinkStartup,
+        'flags': [...entry.flagsOn(Os.windows), ...symlinkFlags].join(' '),
+        'targets': entry.patterns.join(' '),
+      },
+  ],
 ];
 
 /// The modules the weekly `E2E deep` job runs, as the `include` list of a
@@ -721,6 +804,70 @@ List<String> tagProblems(
         problems.add(
           '${entry.id} on ${os.name}: no target of e2e/${entry.module} is '
           'tagged "$tag"',
+        );
+      }
+    }
+  }
+  return problems..sort();
+}
+
+/// The top-level packages of a module whose entries name their packages
+/// one by one (not `//...`) that no entry runs, each with why CI need not:
+/// `''` is the module's root package.
+const unrunPackages = <String, Map<String, String>>{
+  'apps': {
+    'device':
+        'per-developer signing configuration, git-ignored, so CI has none',
+    'patches': 'patch files for overrides, with no targets of their own',
+  },
+  'packages': {
+    '': 'its app is checked by //asset_bundle/tests, which an entry runs',
+    'patches': 'patch files for overrides, with no targets of their own',
+  },
+};
+
+/// What is wrong with [table]'s coverage of each module's packages: a
+/// top-level package of a module (as [packages] returns them, `''` for the
+/// root package) that none of the module's entries' patterns reaches and
+/// [unrun] does not account for, or one [unrun] accounts for that an entry
+/// reaches after all. A module with a `//...` entry reaches everything.
+List<String> coverageProblems(
+  List<E2eEntry> table,
+  Iterable<String> Function(String module) packages, {
+  Map<String, Map<String, String>> unrun = unrunPackages,
+}) {
+  final patterns = <String, Set<String>>{};
+  for (final entry in table) {
+    patterns.putIfAbsent(entry.module, () => {}).addAll(entry.patterns);
+  }
+  bool reaches(Set<String> patterns, String package) => package.isEmpty
+      ? patterns.contains('//:all')
+      : patterns.any(
+          (p) =>
+              p == '//$package/...' ||
+              p == '//$package:all' ||
+              p.startsWith('//$package/'),
+        );
+  final problems = <String>[];
+  for (final MapEntry(key: module, value: its) in patterns.entries) {
+    if (its.contains('//...')) continue;
+    final reasons = unrun[module] ?? const {};
+    for (final package in packages(module)) {
+      final name = package.isEmpty
+          ? 'the root package of e2e/$module'
+          : 'e2e/$module/$package';
+      final reason = reasons[package];
+      if (reaches(its, package)) {
+        if (reason != null) {
+          problems.add(
+            '$name is in unrunPackages, but an entry runs it: drop it there',
+          );
+        }
+      } else if (reason == null || reason.trim().isEmpty) {
+        problems.add(
+          '$name is run by no entry: add a pattern for it to an entry of '
+          'e2e/$module in tools/ci_matrix/e2e_matrix.dart, or say in '
+          'unrunPackages why CI need not run it',
         );
       }
     }

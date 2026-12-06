@@ -15,11 +15,10 @@ lock entry in its `package_metadata` is `fetched_purls_test`'s (`purls.bzl`).
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 load("@rules_dart//dart:providers.bzl", "DartInfo")
-load("@rules_dart//dart/pub:pub_lock_package.bzl", "make_package_metadata_content", "pub_git_source", "pub_hosted_source", "pub_package_identity", "pub_path_source")
+load("@rules_dart//dart/pub:pub_lock_package.bzl", "make_package_metadata_content", "make_pub_member_build_content", "pub_git_source", "pub_hosted_source", "pub_package_identity", "pub_path_source")
 load("//flutter/private:flutter_framework_package.bzl", "make_flutter_framework_build_content")
 load(
     "//flutter/private:flutter_pub_package.bzl",
-    "make_dart_member_build_content",
     "make_flutter_member_build_content",
     "package_fetched",
 )
@@ -42,7 +41,7 @@ _DART_PACKAGE_METADATA_LOAD = 'load("@rules_dart//dart:defs.bzl", "dart_package_
 
 def _members(source):
     return [
-        make_dart_member_build_content("args", "3.4", [], "", version = "2.7.0", source = source),
+        make_pub_member_build_content("args", "3.4", "2.7.0", source = source),
         make_flutter_member_build_content("args", "3.4", [], "", version = "2.7.0", source = source, plugin_platforms = {"web": {"pluginClass": "WebPlugin"}}),
     ]
 
@@ -112,16 +111,15 @@ def _source_follows_what_was_fetched_test_impl(ctx):
     env = unittest.begin(ctx)
 
     def attr(**kwargs):
-        fields = dict(package_name = "args", version = "", lock = None, path = "", files_identity = "")
+        fields = dict(package_name = "args", version = "", lock = None, path = "")
         fields.update(kwargs)
         return struct(**fields)
 
     # A hosted or git package: what `pub_files_fetched` read, never facts
-    # passed beside the files. The repository names those files by their
-    # purl (`files_identity`), which must be what was fetched.
+    # passed beside the files.
     for source in [_HOSTED, _LOCAL_GIT]:
         fetched = struct(package_name = "args", version = "2.7.0", source = source)
-        asserts.equals(env, struct(version = "2.7.0", source = source), package_fetched(struct(attr = attr(files_identity = source.purl)), fetched))
+        asserts.equals(env, struct(version = "2.7.0", source = source), package_fetched(struct(attr = attr()), fetched))
 
     # A path package: the directory it is built from, named by its lock and
     # the lock's path to it, at the lock's version.

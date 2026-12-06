@@ -10,7 +10,7 @@ engine build. `//tools/dev_tool/test/e2e:custom_engine_e2e_test.dart` drives it.
 module(name = "rules_flutter_custom_engine")
 
 bazel_dep(name = "rules_flutter", version = "0.0.0")
-bazel_dep(name = "rules_dart", version = "0.10.0")
+bazel_dep(name = "rules_dart", version = "0.11.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "apple_support", version = "2.12.0")
 bazel_dep(name = "rules_apple", version = "5.4.0")
@@ -27,7 +27,7 @@ local_path_override(
 flutter = use_extension("@rules_flutter//flutter:extensions.bzl", "flutter")
 
 # The release, which a build gets with --@rules_flutter//flutter:sdk=flutter.
-flutter.toolchain(flutter_version = "3.50.0")
+flutter.toolchain(flutter_version = "3.50.1")
 
 # The checkout's framework and the engine built in it, as README.md declares a
 # local checkout; the checkout is the stand-in below. What a build gets when it
@@ -57,7 +57,7 @@ flutter.custom_sdk(
 # its packages.
 flutter.custom_framework(
     name = "framework_only",
-    flutter_version = "3.50.0",
+    flutter_version = "3.50.1",
     framework = "@mismatched_framework",
 )
 
@@ -67,7 +67,7 @@ flutter.custom_framework(
 flutter.custom_engine(
     name = "engine_only",
     engine = "@stand_in_engine",
-    flutter_version = "3.50.0",
+    flutter_version = "3.50.1",
     hosts = ["host"],
 )
 
@@ -94,6 +94,12 @@ use_repo(
     "flutter_cross_darwin-arm64_android-arm_profile",
     "flutter_cross_darwin-arm64_android-x64",
     "flutter_cross_darwin-arm64_android-x64_profile",
+    "flutter_cross_linux-x64_android-arm",
+    "flutter_cross_linux-x64_android-arm64",
+    "flutter_cross_linux-x64_android-arm64_profile",
+    "flutter_cross_linux-x64_android-arm_profile",
+    "flutter_cross_linux-x64_android-x64",
+    "flutter_cross_linux-x64_android-x64_profile",
     "flutter_darwin-arm64",
     "flutter_darwin-arm64_profile",
     "flutter_desktop_engine_darwin-x64_debug",
@@ -133,7 +139,7 @@ flutter_pub.from_lock(
 )
 use_repo(flutter_pub, "deps")
 
-# The Linux bundle is cross-compiled from the Mac, as in e2e/cross_compile_example.
+# The Linux bundle is cross-compiled from the Mac, as in e2e/apps/cross_compile_example.
 register_toolchains(
     "@llvm//toolchain:macos_aarch64_to_linux_x86_64",
     "@llvm//toolchain:macos_x86_64_to_linux_x86_64",

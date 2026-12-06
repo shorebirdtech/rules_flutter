@@ -72,8 +72,16 @@ filegroup(
     name = "bundle_app_imports",
     srcs = [
         "code_assets.dart",
+        "lib/copy_input.dart",
         ":code_assets_imports",
     ],
+    visibility = ["//flutter:__subpackages__"],
+)
+
+# What `generate_asset_manifest.dart` imports, likewise.
+filegroup(
+    name = "asset_bundle_tool_imports",
+    srcs = ["lib/copy_input.dart"],
     visibility = ["//flutter:__subpackages__"],
 )
 
@@ -251,6 +259,7 @@ dart_library(
 
 dart_binary(
     name = "flutter_test_runner",
+    srcs = ["pub_runfiles.dart"],
     compile_mode = "exe",
     main = "flutter_test_runner.dart",
     visibility = ["//flutter:__subpackages__"],
@@ -326,6 +335,7 @@ _UNIT_TESTS = {
             "bundle_app.dart",
             "code_assets.dart",
             "elf_runpath.dart",
+            "lib/copy_input.dart",
             "native_assets_manifests.dart",
             "zip_archive.dart",
         ],
@@ -347,7 +357,10 @@ _UNIT_TESTS = {
     ),
     "web_template_test": ("web_template.dart", []),
     "flutter_test_runner_test": (
-        "flutter_test_runner.dart",
+        [
+            "flutter_test_runner.dart",
+            "pub_runfiles.dart",
+        ],
         [
             ":remote_suite",
             "@rules_dart//dart/kernel_list",
@@ -359,6 +372,10 @@ _UNIT_TESTS = {
         [":remote_suite"],
     ),
     "suite_annotations_test": (
+        None,
+        [":remote_suite"],
+    ),
+    "copy_input_test": (
         None,
         [":remote_suite"],
     ),
@@ -382,7 +399,10 @@ _UNIT_TESTS = {
 # line format, which the tool reads.
 dart_test(
     name = "generate_asset_manifest_test",
-    srcs = ["generate_asset_manifest.dart"],
+    srcs = [
+        "generate_asset_manifest.dart",
+        "lib/copy_input.dart",
+    ],
     data = ["@rules_dart//dart/program_assets:conformance"],
     env = {"CONFORMANCE": "$(rlocationpaths @rules_dart//dart/program_assets:conformance)"},
     main = "test/generate_asset_manifest_test.dart",
@@ -543,6 +563,7 @@ dart_binary(
     srcs = ["test/tree_shaking_harness.dart"],
     data = [
         "generate_asset_manifest.dart",
+        "lib/copy_input.dart",
         ":fake_font_subset",
     ],
     main = "test/generate_asset_manifest_tree_shaking%s_test.dart" % suffix,

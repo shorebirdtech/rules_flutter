@@ -23,8 +23,8 @@ import 'dev_tool_e2e_harness.dart';
 import 'editable_workspace.dart';
 
 /// The apps under test.
-const _macosExample = E2eApp('macos_example');
-const _webExample = E2eApp('web_example');
+const _macosExample = E2eApp('apps', 'macos_example');
+const _webExample = E2eApp('apps', 'web_example');
 
 void main() {
   /// Start [target] in a copy of [app]'s module on [device], edit both files
@@ -121,7 +121,7 @@ void main() {
       'macOS: edits to it and its sibling reload and restart',
       () => reloadsAndRestarts(
         app: _macosExample,
-        target: ':driver_app',
+        target: '//macos_example:driver_app',
         device: 'macos',
       ),
       skip: !Platform.isMacOS ? 'macOS only' : null,
@@ -133,7 +133,7 @@ void main() {
       'Chrome: edits to it and its sibling reload and restart',
       () => reloadsAndRestarts(
         app: _webExample,
-        target: ':app_test_driver',
+        target: '//web_example:app_test_driver',
         device: 'chrome',
       ),
       timeout: const Timeout(Duration(minutes: 10)),

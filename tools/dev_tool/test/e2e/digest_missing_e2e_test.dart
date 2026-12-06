@@ -41,6 +41,15 @@ import 'digest_probe.dart';
 ///
 /// The control for each case is in `digest_pinned_e2e_test.dart`: the same
 /// repository with a correct digest fetches.
+/// The hosts the web SDK has a Dart SDK for, each its own repository.
+const _hostPlatforms = [
+  'darwin-arm64',
+  'darwin-x64',
+  'linux-arm64',
+  'linux-x64',
+  'windows-x64',
+];
+
 void main() {
   late Probe fetcher;
 
@@ -204,21 +213,25 @@ void main() {
             },
           ),
         ),
-        // The web SDK repository fetches two archives; the second is the Dart
-        // SDK, which it has no digest attribute for.
+        // Each host's web SDK repository fetches two archives; the second is
+        // that host's Dart SDK, whose digest `dart_sdk_sha256s` gives.
         add(
           'dart-sdk',
           ProbeRepo('web_sdk_second_archive', 'flutter_web_sdk_repo', {
             'engine_revision': str(revision),
-            'host': str('linux-x64'),
             'sha256': str(digest),
+            'dart_sdk_sha256s': strDict({
+              for (final host in _hostPlatforms) host: '',
+            }),
           }),
         ),
         add(
           'flutter-web-sdk.zip',
           ProbeRepo('web_sdk_blank', 'flutter_web_sdk_repo', {
             'engine_revision': str(revision),
-            'host': str('linux-x64'),
+            'dart_sdk_sha256s': strDict({
+              for (final host in _hostPlatforms) host: '',
+            }),
           }),
         ),
         add(
@@ -244,20 +257,24 @@ void main() {
         ),
         add(
           '$fakeFlutterVersion.tar.gz',
-          ProbeRepo('sdk_package_blank', 'flutter_framework_package', {
-            'flutter_version': str(fakeFlutterVersion),
-            'sha256': str(''),
-          }),
-        ),
-        ...addPackage(
-          '$fakeFlutterVersion.tar.gz',
-          sdkSourcePackage(
-            'sdk_source_blank',
-            package: 'integration_test',
+          flutterSourcePackages(
+            'sdk_packages_blank',
             sha256: '',
             packages: ['integration_test'],
           ),
         ),
+        ...addPackage('$fakeFlutterVersion.tar.gz', [
+          flutterSourcePackages(
+            'sdk_source_blank_packages',
+            sha256: '',
+            packages: ['integration_test'],
+          ),
+          ...sdkSourcePackage(
+            'sdk_source_blank',
+            package: 'integration_test',
+            source: 'sdk_source_blank_packages',
+          ),
+        ]),
         // A hosted pub package is served from file://, so an unpinned fetch
         // of it does not fail at all.
         ...addPackage(
@@ -321,7 +338,7 @@ void main() {
       'sysroot_blank',
       'dev_root_blank',
       'gen_l10n_blank',
-      'sdk_package_blank',
+      'sdk_packages_blank',
       'sdk_source_blank',
       'pub_blank_explicit',
     ]) {

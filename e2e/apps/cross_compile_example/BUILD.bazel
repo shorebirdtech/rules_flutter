@@ -1,0 +1,97 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@rules_dart//dart:defs.bzl", "dart_analysis_options")
+load("@rules_flutter//flutter:defs.bzl", "dart_package_metadata", "flutter_application", "flutter_library")
+load("@rules_flutter//flutter:linux.bzl", "flutter_linux_app")
+load(":cross_build.bzl", "linux_x64_debug_build")
+
+exports_files(["pubspec.lock"])
+
+dart_package_metadata(
+    name = "pubspec-metadata",
+    package_name = "hello_world",
+)
+
+flutter_application(
+    name = "cross_app",
+    main = "lib/main.dart",
+    package = ":pubspec-metadata",
+    visibility = ["//cross_compile_example/stock_runner:__pkg__"],
+    deps = [
+        "@cross_compile_deps//:material_ui",
+        "@rules_flutter//flutter:material_icons",
+    ],
+)
+
+# The Linux bundle, built for Linux by the build_test below on any host.
+# Compatible with Linux alone, so `//...` skips it in the host's own
+# configuration on another host.
+flutter_linux_app(
+    name = "cross_linux",
+    application = ":cross_app",
+    application_id = "com.example.cross_compile.cross_linux",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# Linux x86_64 with the hermetic LLVM CC toolchains, from each Mac and Linux
+# host and from a Linux arm64 remote worker. The platform names them through
+# `flags`, so they resolve only for a build on this platform. Registered
+# module-wide instead, `linux_x86_64_to_linux_x86_64` would take every C++
+# compile for Linux on a Linux host from the host's toolchain (and its system
+# GTK). A constraint of our own cannot gate them: `@llvm` keeps its
+# `cc_toolchain` targets private, so they cannot be wrapped in a `toolchain()`
+# with one. Only these pairs, not `:all`, which would also claim macOS-target
+# compiles from Apple's toolchain.
+platform(
+    name = "linux_x64_llvm",
+    flags = [
+        "--extra_toolchains=@llvm//toolchain:macos_aarch64_to_linux_x86_64",
+        "--extra_toolchains=@llvm//toolchain:macos_x86_64_to_linux_x86_64",
+        "--extra_toolchains=@llvm//toolchain:linux_aarch64_to_linux_x86_64",
+        "--extra_toolchains=@llvm//toolchain:linux_x86_64_to_linux_x86_64",
+    ],
+    parents = ["@rules_flutter//flutter/platforms:linux_x64"],
+)
+
+# Every Linux target of the workspace, built for `:linux_x64_llvm` in debug
+# mode. The test runs on the host; only these are built for Linux.
+linux_x64_debug_build(
+    name = "linux_x64_debug",
+    targets = [
+        ":cross_linux",
+        "//cross_compile_example/stock_runner:probe_engine_api",
+        "//cross_compile_example/stock_runner:probe_gdk_x11",
+        "//cross_compile_example/stock_runner:probe_generated_registrant",
+        "//cross_compile_example/stock_runner:stock_runner_generated_registrant",
+        "//cross_compile_example/stock_runner:stock_runner_linux",
+    ],
+)
+
+build_test(
+    name = "linux_x64_debug_test",
+    targets = [":linux_x64_debug"],
+)
+
+# The package's lint ruleset, bundled with the pub package whose YAML its
+# `include:` resolves against. Named here rather than in a library's `deps`: a
+# lint ruleset is not a dependency of the code it lints, and listing it there
+# carries it into the `DartInfo` of every binary and test downstream. Listed in
+# the module's `//:analysis_config`.
+dart_analysis_options(
+    name = "options",
+    src = "analysis_options.yaml",
+    visibility = ["//:__pkg__"],
+    deps = ["@cross_compile_deps//:very_good_analysis"],
+)
+
+# Static analysis over this example's Dart. The app rule is a bundle and
+# carries no DartInfo, so the sources are declared once more as a library for
+# the analyzer to stage.
+flutter_library(
+    name = "app_lib",
+    srcs = glob(["lib/**/*.dart"]),
+    package = ":pubspec-metadata",
+    deps = [
+        "@cross_compile_deps//:material_ui",
+        "@rules_flutter//flutter:material_icons",
+    ],
+)

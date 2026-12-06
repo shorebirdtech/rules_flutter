@@ -1,0 +1,853 @@
+# How native code reaches a Flutter app, each way in a package of its own
+# below `//ffi_example`:
+#
+#   add_plugin        a Native Assets code asset, bound with `@Native`
+#   mul_plugin        `native_deps` alone, opened by its per-platform path
+#   multiply_plugin   `native_deps` and a `dart_plugin_class`, statically
+#                     linked on iOS (the app is `plugin_class`)
+#   sub_asset, prebuilt_asset, count_a, count_b
+#                     code assets from a wrapper rule, a prebuilt file and one
+#                     library bound under two ids
+#   chain_asset       two code assets, one linking the other
+#   pick              code assets and the link hook that drops one
+#
+# The app below uses all of them but `multiply_plugin`, and this file builds
+# its bundles on every platform, with the runtime tests that load the libraries.
+# Hot patching of `mul`, `sub` and `counter` is further down.
+
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@rules_apple//apple:ios.bzl", "ios_application")
+load("@rules_apple//apple:macos.bzl", "macos_application")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_shared_library.bzl", "cc_shared_library")
+load("@rules_dart//dart:defs.bzl", "dart_analysis_options", "dart_binary", "dart_code_asset", "dart_test")
+load("@rules_flutter//flutter:defs.bzl", "dart_package_metadata", "flutter_application", "flutter_library", "flutter_native_library")
+load(
+    "@rules_flutter//flutter:ios.bzl",
+    "IOS_DEFAULT_LAUNCH_STORYBOARD",
+    "IOS_MINIMUM_OS_VERSION",
+    "flutter_ios_app_framework_gen",
+    "flutter_ios_dropped_frameworks_gen",
+    "flutter_ios_engine",
+    "flutter_ios_info_plist_gen",
+    "flutter_ios_native_frameworks_gen",
+    "flutter_ios_registrant_gen",
+    "flutter_ios_runner_lib_gen",
+    "flutter_ios_simulator_build",
+)
+load("@rules_flutter//flutter:linux.bzl", "flutter_linux_app")
+load(
+    "@rules_flutter//flutter:macos.bzl",
+    "MACOS_MINIMUM_OS_VERSION",
+    "flutter_apple_bundle_version",
+    "flutter_macos_app_framework_gen",
+    "flutter_macos_engine",
+    "flutter_macos_info_plist_gen",
+    "flutter_macos_menu_xib_gen",
+    "flutter_macos_native_libs_gen",
+    "flutter_macos_registrant_gen",
+    "flutter_macos_runner_lib_gen",
+    "flutter_macos_xcframeworks",
+)
+load("@rules_flutter//flutter:windows.bzl", "flutter_windows_app")
+load("@rules_flutter//tools/e2e_testing:apple_release_build.bzl", "apple_release_build")
+load(":c_hot_patch.bzl", "c_hot_patch")
+load(":code_asset.bzl", "stand_in_code_asset")
+load(":ios_sim_debug.bzl", "ios_sim_debug_app")
+load(":prebuilt_library.bzl", "prebuilt_library")
+
+exports_files(["pubspec.lock"])
+
+cc_library(
+    name = "add_cc",
+    srcs = ["native/add.c"],
+    hdrs = ["native/add.h"],
+)
+
+cc_shared_library(
+    name = "add",
+    visibility = ["//ffi_example/add_plugin:__pkg__"],
+    deps = [":add_cc"],
+)
+
+# `multiply` belongs to `//ffi_example/multiply_plugin`, a plugin that also has a Dart
+# plugin class; `//ffi_example/plugin_class` is the app that uses it, which on iOS links
+# `:multiply_cc` statically.
+cc_library(
+    name = "multiply_cc",
+    srcs = ["native/multiply.c"],
+    hdrs = ["native/multiply.h"],
+    visibility = ["//ffi_example/plugin_class:__pkg__"],
+    # alwayslink ensures the linker keeps symbols even when only
+    # referenced via dart:ffi (no static ObjC/Swift references).
+    alwayslink = True,
+)
+
+cc_shared_library(
+    name = "multiply",
+    visibility = [
+        "//ffi_example/multiply_plugin:__pkg__",
+        "//ffi_example/plugin_class:__pkg__",
+    ],
+    deps = [":multiply_cc"],
+)
+
+# `mul` is patchable in a running app: `native/mul_hot_patch.c` routes every
+# call through a pointer a patch can move, and `:mul_native` tells the dev tool
+# how patches are built. An edit to `native/mul.c` then reaches a running app on
+# a hot reload; an edit to `native/mul.h` answers that a restart is needed.
+cc_library(
+    name = "mul_body_cc",
+    srcs = ["native/mul.c"],
+    hdrs = [
+        "native/mul.h",
+        "native/mul_body.h",
+    ],
+)
+
+cc_library(
+    name = "mul_cc",
+    srcs = ["native/mul_hot_patch.c"],
+    # `dlopen` lives in libdl on glibc before 2.34; Apple, bionic and newer
+    # glibc need nothing, and Windows loads through kernel32.
+    linkopts = select({
+        "@platforms//os:linux": ["-ldl"],
+        "//conditions:default": [],
+    }),
+    textual_hdrs = ["native/hot_patch_router.h"],
+    deps = [":mul_body_cc"],
+)
+
+cc_shared_library(
+    name = "mul",
+    deps = [":mul_cc"],
+)
+
+# The patch: `native/mul.c` built on its own, beside the library the app runs.
+cc_shared_library(
+    name = "mul_patch",
+    deps = [":mul_body_cc"],
+)
+
+dart_binary(
+    name = "c_patch_tool",
+    main = "tools/c_patch_tool.dart",
+)
+
+c_hot_patch(
+    name = "mul_hot_patch",
+    body = "native/mul.c",
+    contract = "native/mul.h",
+    function = "mul_body",
+    library = ":mul",
+    patch_library = ":mul_patch",
+    sources = [
+        "native/mul.c",
+        "native/mul.h",
+        "native/mul_body.h",
+    ],
+    tool = ":c_patch_tool",
+)
+
+flutter_native_library(
+    name = "mul_native",
+    binding_contract = ["native/mul.h"],
+    hot_patch = ":mul_hot_patch",
+    library = ":mul",
+    visibility = ["//ffi_example/mul_plugin:__pkg__"],
+)
+
+# `sub` is patchable the same way, and reaches the app the way a bridge
+# generator's library does: as a Dart code asset, from a rule that is not
+# rules_dart's (`code_asset.bzl`), on a `dart_library` that owns its asset id
+# (`//ffi_example/sub_asset`), and called through `@Native`. The wrapper goes in that
+# package's `code_assets`, where the bare asset would have gone, and an edit to
+# `native/sub.c` reaches a running app on a hot reload exactly as one to
+# `native/mul.c` does.
+cc_library(
+    name = "sub_body_cc",
+    srcs = ["native/sub.c"],
+    hdrs = [
+        "native/sub.h",
+        "native/sub_body.h",
+    ],
+)
+
+cc_library(
+    name = "sub_cc",
+    srcs = ["native/sub_hot_patch.c"],
+    linkopts = select({
+        "@platforms//os:linux": ["-ldl"],
+        "//conditions:default": [],
+    }),
+    textual_hdrs = ["native/hot_patch_router.h"],
+    deps = [":sub_body_cc"],
+)
+
+cc_shared_library(
+    name = "sub",
+    deps = [":sub_cc"],
+)
+
+cc_shared_library(
+    name = "sub_patch",
+    deps = [":sub_body_cc"],
+)
+
+stand_in_code_asset(
+    name = "sub_code_asset",
+    asset_id = "package:sub_asset/sub",
+    library = ":sub",
+)
+
+c_hot_patch(
+    name = "sub_hot_patch",
+    body = "native/sub.c",
+    contract = "native/sub.h",
+    function = "sub_body",
+    library = ":sub",
+    patch_library = ":sub_patch",
+    sources = [
+        "native/sub.c",
+        "native/sub.h",
+        "native/sub_body.h",
+    ],
+    tool = ":c_patch_tool",
+)
+
+flutter_native_library(
+    name = "sub_native",
+    binding_contract = ["native/sub.h"],
+    hot_patch = ":sub_hot_patch",
+    library = ":sub_code_asset",
+    visibility = ["//ffi_example/sub_asset:__pkg__"],
+)
+
+# A prebuilt library: a plain file with no `CcSharedLibraryInfo`, linked from
+# nothing the build knows, as a vendored `.so`/`.dylib`/`.dll` or an
+# `http_file` is (`prebuilt_library.bzl`). Taken from a `cc_shared_library` so
+# it is built for whichever platform the app is, with no checked-in binary.
+# It reaches the app as the code asset of `//ffi_example/prebuilt_asset`.
+cc_library(
+    name = "negate_cc",
+    srcs = ["native/negate.c"],
+)
+
+cc_shared_library(
+    name = "negate",
+    deps = [":negate_cc"],
+)
+
+prebuilt_library(
+    name = "negate_prebuilt",
+    library = ":negate",
+)
+
+dart_code_asset(
+    name = "negate_asset",
+    asset_id = "package:prebuilt_asset/negate",
+    file = ":negate_prebuilt",
+    visibility = ["//ffi_example/prebuilt_asset:__pkg__"],
+)
+
+# One counter, bound by two packages under two asset ids. Each package declares
+# a standalone library of its own (`counter_a`, `counter_b`); the app serves
+# both ids from the combined `counter` instead, which it bundles once, so the
+# process loads one image and a bump through either id moves one count.
+#
+# The combined `counter` is patchable too, as one library: `:counter_hot_patch`
+# builds patches of `native/counter.c`, and each id's wrapper (`count_a_native`,
+# `count_b_native`) names that one builder, so an edit reaches both ids on one
+# patch. The count lives in the launched image (`native/counter_hot_patch.c`),
+# which hands it to the body on every call, so a patch carries on from the
+# count the launched code left; `state_layout` names the header that shapes it.
+cc_library(
+    name = "counter_body_cc",
+    srcs = ["native/counter.c"],
+    hdrs = [
+        "native/counter.h",
+        "native/counter_body.h",
+        "native/counter_state.h",
+    ],
+)
+
+cc_library(
+    name = "counter_cc",
+    srcs = ["native/counter_hot_patch.c"],
+    linkopts = select({
+        "@platforms//os:linux": ["-ldl"],
+        "//conditions:default": [],
+    }),
+    textual_hdrs = ["native/hot_patch_router.h"],
+    deps = [":counter_body_cc"],
+)
+
+[
+    cc_shared_library(
+        name = name,
+        deps = [":counter_cc"],
+    )
+    for name in [
+        "counter",
+        "counter_a",
+        "counter_b",
+    ]
+]
+
+cc_shared_library(
+    name = "counter_patch",
+    deps = [":counter_body_cc"],
+)
+
+c_hot_patch(
+    name = "counter_hot_patch",
+    body = "native/counter.c",
+    contract = "native/counter.h",
+    function = "counter_bump_body",
+    library = ":counter",
+    patch_library = ":counter_patch",
+    sources = [
+        "native/counter.c",
+        "native/counter.h",
+        "native/counter_body.h",
+        "native/counter_state.h",
+    ],
+    state_layout = "native/counter_state.h",
+    tool = ":c_patch_tool",
+)
+
+[
+    dart_code_asset(
+        name = "count_%s_%s" % (package, which),
+        asset_id = "package:count_%s/count_%s" % (package, package),
+        file = library,
+        visibility = ["//ffi_example/count_%s:__pkg__" % package],
+    )
+    for package in [
+        "a",
+        "b",
+    ]
+    for which, library in [
+        (
+            "own",
+            ":counter_" + package,
+        ),
+        ("combined", ":counter"),
+    ]
+]
+
+# One wrapper per asset id over the combined library, each with that id's
+# contract and all naming the one builder: the app loads one image, so one patch
+# serves both ids.
+[
+    flutter_native_library(
+        name = "count_%s_native" % package,
+        binding_contract = ["native/counter.h"],
+        hot_patch = ":counter_hot_patch",
+        library = ":count_%s_combined" % package,
+    )
+    for package in [
+        "a",
+        "b",
+    ]
+]
+
+# Two code assets, one linking the other, as a package whose libraries share a
+# runtime ships them: `chain_top` records `chain_base` by the install name it
+# was linked against, and calls it.
+cc_library(
+    name = "chain_base_cc",
+    srcs = ["native/chain_base.c"],
+    hdrs = ["native/chain.h"],
+)
+
+cc_shared_library(
+    name = "chain_base",
+    deps = [":chain_base_cc"],
+)
+
+cc_library(
+    name = "chain_top_cc",
+    srcs = ["native/chain_top.c"],
+    deps = [":chain_base_cc"],
+)
+
+cc_shared_library(
+    name = "chain_top",
+    dynamic_deps = [":chain_base"],
+    deps = [":chain_top_cc"],
+)
+
+[
+    dart_code_asset(
+        name = "chain_%s_asset" % which,
+        asset_id = "package:chain_asset/" + which,
+        file = ":chain_" + which,
+        visibility = ["//ffi_example/chain_asset:__pkg__"],
+    )
+    for which in [
+        "base",
+        "top",
+    ]
+]
+
+# Two libraries, one linking the other through `dynamic_deps`. The app names
+# only `linked_top`: the bundle carries `linked_base` beside it, as a native
+# build that links them installs both, and `linked_top` must find
+# `linked_base` there, not in the build tree's `_solib_<cpu>/`.
+cc_library(
+    name = "linked_base_cc",
+    srcs = ["native/linked_base.c"],
+    hdrs = ["native/linked_pair.h"],
+)
+
+cc_shared_library(
+    name = "linked_base",
+    deps = [":linked_base_cc"],
+)
+
+cc_library(
+    name = "linked_top_cc",
+    srcs = ["native/linked_top.c"],
+    deps = [":linked_base_cc"],
+)
+
+cc_shared_library(
+    name = "linked_top",
+    dynamic_deps = [":linked_base"],
+    deps = [":linked_top_cc"],
+)
+
+dart_package_metadata(
+    name = "pubspec-metadata",
+    package_name = "ffi_example",
+)
+
+flutter_application(
+    name = "ffi_app",
+    code_assets = [
+        ":count_a_native",
+        ":count_b_native",
+    ],
+    main = "lib/main.dart",
+    native_deps = [":linked_top"],
+    package = ":pubspec-metadata",
+    deps = [
+        "//ffi_example/add_plugin",
+        "//ffi_example/chain_asset",
+        "//ffi_example/count_a",
+        "//ffi_example/count_b",
+        "//ffi_example/mul_plugin",
+        "//ffi_example/pick",
+        "//ffi_example/prebuilt_asset",
+        "//ffi_example/sub_asset",
+        # No code asset is named anywhere in this workspace. drift pulls
+        # package:sqlite3, and the curated registry attaches sqlite3's
+        # Bazel-built library to that package, so it arrives here the way pub's
+        # own hook output would.
+        "@ffi_deps//:drift",
+        "@ffi_deps//:material_ui",
+        "@rules_flutter//flutter:material_icons",
+    ],
+)
+
+flutter_macos_app_framework_gen(
+    name = "ffi_macos_framework",
+    application = ":ffi_app",
+)
+
+flutter_macos_registrant_gen(
+    name = "ffi_macos_registrant",
+    application = ":ffi_app",
+)
+
+flutter_macos_native_libs_gen(
+    name = "ffi_macos_native_libs",
+    application = ":ffi_app",
+)
+
+flutter_macos_engine(
+    name = "flutter_engine",
+)
+
+flutter_macos_info_plist_gen(
+    name = "ffi_macos_info_plist",
+    app_name = "FFI Example",
+)
+
+flutter_macos_menu_xib_gen(
+    name = "runner_menu_xib",
+    app_name = "FFI Example",
+)
+
+flutter_macos_runner_lib_gen(
+    name = "runner_lib",
+    engine = ":flutter_engine",
+    registrant = ":ffi_macos_registrant",
+)
+
+flutter_apple_bundle_version(
+    name = "ffi_macos_version",
+    application = ":ffi_app",
+    tags = ["manual"],
+)
+
+macos_application(
+    name = "ffi_macos",
+    additional_contents = {
+        ":ffi_macos_framework": "Frameworks",
+        ":ffi_macos_native_libs": "Frameworks",
+    },
+    bundle_id = "com.example.ffi",
+    infoplists = [":ffi_macos_info_plist"],
+    minimum_os_version = MACOS_MINIMUM_OS_VERSION,
+    resources = [":runner_menu_xib"],
+    tags = ["manual"],
+    version = ":ffi_macos_version",
+    deps = [":runner_lib"],
+)
+
+# =============================================================================
+# iOS — exercises the Native Asset -> signed .framework bundling + runtime load.
+# Built with a fully Bazel-generated runner (no ios/Runner/ scaffolding).
+# =============================================================================
+
+flutter_ios_app_framework_gen(
+    name = "ffi_ios_framework",
+    application = ":ffi_app",
+)
+
+flutter_ios_registrant_gen(
+    name = "ffi_ios_registrant",
+    application = ":ffi_app",
+)
+
+flutter_ios_engine(
+    name = "ffi_ios_engine",
+)
+
+flutter_ios_native_frameworks_gen(
+    name = "ffi_ios_native_frameworks",
+    application = ":ffi_app",
+)
+
+# Outside debug, the frameworks of the code assets a link hook dropped
+# (`pick_dropped`), which the app removes before it is signed.
+flutter_ios_dropped_frameworks_gen(
+    name = "ffi_ios_dropped_frameworks",
+    application = ":ffi_app",
+)
+
+flutter_ios_info_plist_gen(
+    name = "ffi_ios_info_plist",
+    app_name = "FFI Example",
+)
+
+flutter_ios_runner_lib_gen(
+    name = "ffi_ios_runner_lib",
+    engine = ":ffi_ios_engine",
+    registrant = ":ffi_ios_registrant",
+)
+
+# The app for the simulator, and the same for a device: rules_apple wants a
+# profile for every device build, and this one, a plain property list in the
+# shape of one, lets the unsigned release build below be read on any machine.
+[
+    ios_application(
+        name = name,
+        bundle_id = "com.example.ffi",
+        families = ["iphone"],
+        infoplists = [":ffi_ios_info_plist"],
+        ipa_post_processor = select({
+            "@rules_flutter//flutter/private:dbg": None,
+            "//conditions:default": "@rules_flutter//flutter:ios_code_asset_post_processor",
+        }),
+        launch_storyboard = IOS_DEFAULT_LAUNCH_STORYBOARD,
+        minimum_os_version = IOS_MINIMUM_OS_VERSION,
+        provisioning_profile = profile,
+        resources = select({
+            "@rules_flutter//flutter/private:dbg": [],
+            "//conditions:default": [":ffi_ios_dropped_frameworks"],
+        }),
+        tags = ["manual"],
+        version = ":ffi_macos_version",
+        deps = [
+            ":ffi_ios_framework",
+            ":ffi_ios_native_frameworks",
+            ":ffi_ios_runner_lib",
+        ],
+    )
+    for name, profile in [
+        ("ffi_ios", None),
+        ("ffi_ios_device", "profiles/unsigned.mobileprovision"),
+    ]
+]
+
+flutter_linux_app(
+    name = "ffi_linux",
+    application = ":ffi_app",
+    application_id = "com.example.ffi_example.ffi_linux",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# No windows/runner/ scaffolding here — uses the built-in runner template.
+flutter_windows_app(
+    name = "ffi_windows",
+    application = ":ffi_app",
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+dart_test(
+    name = "verify_macos_bundle_test",
+    args = ["$(rlocationpath :ffi_macos)"],
+    data = [":ffi_macos"],
+    main = "test/verify_macos_bundle_test.dart",
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+# Behavioral runtime test: launches the macOS app binary and asserts both the
+# Native Assets bind (add) and the native_deps raw open (mul) worked.
+# Needs a GUI session (`requires-gui`). Run:
+#   bazel test --config=machine :verify_macos_runtime_test \
+#     --strategy=TestRunner=standalone
+dart_test(
+    name = "verify_macos_runtime_test",
+    args = ["$(rlocationpath :ffi_macos)"],
+    data = [":ffi_macos"],
+    main = "test/verify_macos_runtime_test.dart",
+    tags = [
+        "exclusive",
+        "requires-gui",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+dart_test(
+    name = "verify_linux_bundle_test",
+    args = ["$(rlocationpath :ffi_linux)"],
+    data = [":ffi_linux"],
+    main = "test/verify_linux_bundle_test.dart",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+# Behavioral runtime test: launches the Linux runner and asserts both the
+# Native Assets bind (add) and the native_deps raw open (mul) worked.
+# Needs an X display (`requires-gui`; Xvfb on headless boxes, see the test's
+# doc comment for the invocation).
+dart_test(
+    name = "verify_linux_runtime_test",
+    args = ["$(rlocationpath :ffi_linux)"],
+    data = [":ffi_linux"],
+    main = "test/verify_linux_runtime_test.dart",
+    tags = [
+        "exclusive",
+        "requires-gui",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+dart_test(
+    name = "verify_windows_bundle_test",
+    args = ["$(rlocationpath :ffi_windows)"],
+    data = [":ffi_windows"],
+    main = "test/verify_windows_bundle_test.dart",
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+# Behavioral runtime test: launches the Windows runner and asserts both the
+# Native Assets bind (add) and the native_deps raw open (mul) worked.
+# Needs a display adapter for the engine's D3D surface (`requires-gui`).
+dart_test(
+    name = "verify_windows_runtime_test",
+    args = ["$(rlocationpath :ffi_windows)"],
+    data = [":ffi_windows"],
+    main = "test/verify_windows_runtime_test.dart",
+    tags = [
+        "exclusive",
+        "requires-gui",
+    ],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+# The simulator runs the JIT engine, so the app is transitioned to a debug,
+# sim_arm64 build (no need to pass -c dbg / --ios_multi_cpus on the test).
+ios_sim_debug_app(
+    name = "ffi_ios_sim_debug",
+    app = ":ffi_ios",
+    tags = ["manual"],
+)
+
+# Behavioral runtime test: launches the app on an iOS simulator and asserts the
+# bundled native-asset framework actually loaded (add(3, 4) == 7 at runtime).
+# Needs an iPhone simulator (`requires-simulator`). Run:
+#   bazel test --config=machine :verify_ios_simulator_test
+dart_test(
+    name = "verify_ios_simulator_test",
+    args = ["$(rlocationpath :ffi_ios_sim_debug)"],
+    data = [":ffi_ios_sim_debug"],
+    main = "test/verify_ios_simulator_test.dart",
+    tags = [
+        "requires-simulator",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+# A release iOS app for a device, unsigned: its link hook drops `pick_dropped`,
+# whose framework the post-processor removes, with the list it read, and whose
+# dSYM the `dsyms` output group leaves out.
+apple_release_build(
+    name = "ios_device_release",
+    compilation_mode = "fastbuild",
+    generate_dsym = True,
+    ios_device = True,
+    sign = False,
+    tags = ["manual"],
+    targets = [":ffi_ios_device"],
+)
+
+filegroup(
+    name = "ffi_ios_device_ipa",
+    srcs = [":ios_device_release"],
+    output_group = "ffi_ios_device",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+dart_test(
+    name = "verify_ios_release_code_assets_test",
+    # The `.ipa`, then every file of the release build: the dSYMs among them.
+    args = [
+        "$(rlocationpath :ffi_ios_device_ipa)",
+        "$(rlocationpaths :ios_device_release)",
+    ],
+    data = [
+        ":ffi_ios_device_ipa",
+        ":ios_device_release",
+    ],
+    main = "test/verify_ios_release_code_assets_test.dart",
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+# Add-to-app: the xcframeworks of the code assets that ship, with their dSYMs,
+# in release, where `pick`'s link hook drops `pick_dropped`; `chain_top` links
+# `chain_base` by its install name there. macOS only: an iOS one builds its
+# simulator slice in debug, as `flutter build ios-framework` does, where no
+# link hook runs, so it ships `pick_dropped` too, and the device build, which
+# does not, is the source of truth (upstream's `verifyCodeAssetConsistency`).
+flutter_macos_xcframeworks(
+    name = "ffi_macos_xcframeworks",
+    application = ":ffi_app",
+    plugins = False,
+    tags = ["manual"],
+)
+
+apple_release_build(
+    name = "macos_xcframeworks_release",
+    compilation_mode = "fastbuild",
+    sign = False,
+    tags = ["manual"],
+    targets = [":ffi_macos_xcframeworks"],
+)
+
+dart_test(
+    name = "verify_macos_add_to_app_code_assets_test",
+    args = [
+        "$(rlocationpath :macos_xcframeworks_release)",
+        "pick_kept",
+        "pick_dropped",
+        "chain_top",
+        "chain_base",
+    ],
+    data = [":macos_xcframeworks_release"],
+    main = "test/verify_add_to_app_code_assets_test.dart",
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+# `:ffi_ios` as a simulator bundle, which is always a debug build.
+flutter_ios_simulator_build(
+    name = "ffi_ios_simulator",
+    testonly = True,
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [":ffi_ios"],
+)
+
+dart_test(
+    name = "verify_ios_bundle_test",
+    args = ["$(rlocationpath :ffi_ios_simulator)"],
+    data = [":ffi_ios_simulator"],
+    main = "test/verify_ios_bundle_test.dart",
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+build_test(
+    name = "ffi_build_test",
+    targets = [
+        ":ffi_app",
+        ":add",
+        ":mul",
+        "//ffi_example/add_plugin",
+        "//ffi_example/mul_plugin",
+    ],
+)
+
+build_test(
+    name = "macos_bundle_build_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [":ffi_macos"],
+)
+
+build_test(
+    name = "linux_bundle_build_test",
+    target_compatible_with = ["@platforms//os:linux"],
+    targets = [":ffi_linux"],
+)
+
+build_test(
+    name = "windows_bundle_build_test",
+    target_compatible_with = ["@platforms//os:windows"],
+    targets = [":ffi_windows"],
+)
+
+# The package's lint ruleset, bundled with the pub package whose YAML its
+# `include:` resolves against. Named here rather than in a library's `deps`: a
+# lint ruleset is not a dependency of the code it lints, and listing it there
+# carries it into the `DartInfo` of every binary and test downstream. Listed in
+# the module's `//:analysis_config`.
+dart_analysis_options(
+    name = "options",
+    src = "analysis_options.yaml",
+    visibility = ["//:__pkg__"],
+    deps = ["@ffi_deps//:very_good_analysis"],
+)
+
+# Static analysis over this example's Dart. The app rule is a bundle and
+# carries no DartInfo, so the sources are declared once more as a library for
+# the analyzer to stage.
+flutter_library(
+    name = "app_lib",
+    srcs = glob(["lib/**/*.dart"]),
+    package = ":pubspec-metadata",
+    deps = [
+        "//ffi_example/add_plugin",
+        "//ffi_example/chain_asset",
+        "//ffi_example/count_a",
+        "//ffi_example/count_b",
+        "//ffi_example/mul_plugin",
+        "//ffi_example/pick",
+        "//ffi_example/prebuilt_asset",
+        "//ffi_example/sub_asset",
+        "@ffi_deps//:drift",
+        "@ffi_deps//:material_ui",
+        "@rules_flutter//flutter:material_icons",
+    ],
+)

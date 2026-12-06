@@ -1,9 +1,10 @@
-"E2e regression: what a package brings. `//package_assets` is what a package declares besides its Dart code (data assets, a hand-linked code asset, link hooks over recorded uses); `//dual_hub` is two pub hubs sharing packages."
+"E2e regression: what a package brings. `//package_assets` is what a package declares besides its Dart code (data assets, a hand-linked code asset, link hooks over recorded uses); `//dual_hub` is two pub hubs sharing packages; `//asset_bundle` (with `//:app_root`, an app at the module root) is every asset a pubspec declares reaching the bundle under the key, variants and platform set `flutter build` gives it; `//ffi_example` is every way a Flutter app carries native code (Native Assets, `native_deps`, a plugin with a Dart plugin class and `native_deps`, native hot patching); `//plugin_example` is pub plugins from the hub, plugins that register a Dart class or a native one, and Android plugin Maven dependencies; `//codegen` is generated code (dart_codegen, dart_aggregate_codegen, gen-l10n, go_router) in an app and its dependency packages, with a macOS runner for hot reload over an assembled .pkgsrcs package."
 
 module(name = "rules_flutter_e2e_packages")
 
 bazel_dep(name = "rules_flutter", version = "0.0.0")
-bazel_dep(name = "rules_dart", version = "0.10.0")
+bazel_dep(name = "rules_dart", version = "0.11.0")
+bazel_dep(name = "bazel_lib", version = "3.7.2")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "apple_support", version = "2.12.0")
 bazel_dep(name = "rules_apple", version = "5.4.0")
@@ -16,13 +17,67 @@ local_path_override(
     path = "../..",
 )
 
+# A second module, standing in for a repository outside this one that ships a
+# library with assets of its own (`//asset_bundle`).
+bazel_dep(name = "ext_assets", version = "0.0.0")
+local_path_override(
+    module_name = "ext_assets",
+    path = "asset_bundle/external_repo",
+)
+
 flutter = use_extension("@rules_flutter//flutter:extensions.bzl", "flutter")
-flutter.toolchain(flutter_version = "3.50.0")
+flutter.toolchain(flutter_version = "3.50.1")
 
 flutter_pub = use_extension("@rules_flutter//flutter/pub:extensions.bzl", "pub")
+
+# `annotated_plugin`'s Gradle build declares a version catalog entry, which
+# rules_flutter does not read: the artifact it stands for is stated here.
+flutter_pub.annotation(
+    android_deps = ["@rules_flutter_maven//:androidx_browser_browser"],
+    package = "annotated_plugin",
+)
+
+# `replaced_plugin`'s Android, iOS, macOS and Linux libraries are made by builds
+# rules_flutter does not run (Gradle's externalNativeBuild, a CocoaPods script
+# phase, a CMake-built bundled library): each is replaced by a Bazel target,
+# and its other parts stay generated.
+flutter_pub.annotation(
+    android_library = "//plugin_example/replaced_plugin:android",
+    ios_library = "//plugin_example/replaced_plugin:ios",
+    linux_library = "//plugin_example/replaced_plugin:linux",
+    macos_library = "//plugin_example/replaced_plugin:macos",
+    package = "replaced_plugin",
+)
+flutter_pub.from_lock(
+    name = "plugin_deps",
+    # A Kotlin-only Android plugin with no Bazel build, built from its pubspec
+    # as a plugin from pub.dev is.
+    build_from_pubspec = [
+        "annotated_plugin",
+        "java17_plugin",
+        "kotlin_only_plugin",
+        "kotlin_plugin_user",
+        "replaced_plugin",
+    ],
+    # A tool's package: anything that depends on it fails, giving this reason.
+    ignored = {"pub_only_tool": "it is a tool run with `dart run` outside Bazel"},
+    lock = "//plugin_example:pubspec.lock",
+)
 flutter_pub.from_lock(
     name = "package_assets_deps",
     lock = "//package_assets:pubspec.lock",
+)
+flutter_pub.from_lock(
+    name = "asset_bundle_deps",
+    lock = "//asset_bundle:pubspec.lock",
+)
+flutter_pub.from_lock(
+    name = "ffi_deps",
+    lock = "//ffi_example:pubspec.lock",
+)
+flutter_pub.from_lock(
+    name = "codegen_deps",
+    lock = "//codegen:pubspec.lock",
 )
 
 # Two pub hubs for `//dual_hub`, sharing packages: the shape a consumer reaches
@@ -57,9 +112,50 @@ flutter_pub.from_lock(
     lock = "//dual_hub/hub_b:pubspec.lock",
 )
 
-use_repo(flutter, "flutter_macos_engine")
+use_repo(flutter, "flutter_ios_engine", "flutter_macos_engine", "flutter_web_sdk")
 
-use_repo(flutter_pub, "hub_a", "hub_b", "package_assets_deps")
+use_repo(flutter_pub, "asset_bundle_deps", "codegen_deps", "ffi_deps", "hub_a", "hub_b", "package_assets_deps", "plugin_deps")
+
+# The packages `//asset_bundle/registry` holds, served as a pub registry and
+# fetched by the repository rule that fetches a pub.dev package.
+pub_registry = use_repo_rule("//asset_bundle/tools:registry.bzl", "pub_registry")
+
+pub_registry(
+    name = "pub_registry",
+    anchor = "//asset_bundle/registry:MARKER",
+)
+
+fixture_pubs = use_extension("//asset_bundle/tools:pubs.bzl", "fixture_pubs")
+use_repo(
+    fixture_pubs,
+    fx_asset_borrower = "flutter_pub_lib__fx_asset_borrower",
+    fx_dev_only = "flutter_pub_lib__fx_dev_only",
+    fx_dirs = "flutter_pub_lib__fx_dirs",
+    fx_extra = "flutter_pub_lib__fx_extra",
+    fx_flavors = "flutter_pub_lib__fx_flavors",
+    fx_font_borrower = "flutter_pub_lib__fx_font_borrower",
+    fx_licence_dart = "flutter_pub_lib__fx_licence_dart",
+    fx_licence_shared = "flutter_pub_lib__fx_licence_shared",
+    fx_names = "flutter_pub_lib__fx_names",
+    fx_nolicence = "flutter_pub_lib__fx_nolicence",
+    fx_notices = "flutter_pub_lib__fx_notices",
+    fx_platforms = "flutter_pub_lib__fx_platforms",
+    fx_self_paths = "flutter_pub_lib__fx_self_paths",
+    fx_shader_flavors = "flutter_pub_lib__fx_shader_flavors",
+    fx_shaders = "flutter_pub_lib__fx_shaders",
+    fx_variants = "flutter_pub_lib__fx_variants",
+)
+
+# The generators' own pub resolution (`//codegen/tools:pubspec.lock`):
+# `package:build` and the packages rules_dart's shim runner links. They are
+# tools of the build, so rules_dart's extension supplies them rather than the
+# Flutter one.
+dart_pub = use_extension("@rules_dart//dart/pub:extensions.bzl", "pub")
+dart_pub.from_lock(
+    name = "generator_pub_deps",
+    lock = "//codegen/tools:pubspec.lock",
+)
+use_repo(dart_pub, "generator_pub_deps")
 
 # Explicit Clang modules (.bazelrc) precompile the SDK's system modules. Xcode
 # 27.2's SDKs ship private modules whose Swift interfaces do not compile.
@@ -72,6 +168,260 @@ system_sdk.configure_sdks(exclude_modules = {
         "MobileGestaltPrivate",
     ],
 })
+
+# Android, as the README's Android section sets it up.
+bazel_dep(name = "rules_android", version = "0.8.1")
+bazel_dep(name = "rules_android_ndk", version = "0.1.5")
+
+# rules_android_ndk 0.1.5, its newest release, links every arm64 library with
+# `-Wl,-z,max-page-size=4096`, and rules_flutter's check of an APK's native
+# libraries refuses them: a device with 16 KB pages cannot load them. Upstream
+# fixed it in efc0c191 (#121); this is a later commit of its main branch. Drop
+# the override for the first release that has the fix.
+git_override(
+    module_name = "rules_android_ndk",
+    commit = "9946c72d5b617115d34dc2efb334f829c558a87b",
+    remote = "https://github.com/bazelbuild/rules_android_ndk.git",
+)
+
+bazel_dep(name = "rules_jvm_external", version = "7.2")
+
+# rules_android starts its tool JVMs with an initial heap as large as the cap
+# (-Xms3G for resource processing, -Xms8g for desugar, D8 and R8), and Windows
+# charges a JVM's initial heap against the commit limit as it starts, so a few
+# at once fail an Android build on a Windows host with "The paging file is too
+# small". The patch keeps every cap and drops the initial sizes; the README's
+# "Building on Windows" asks the same of every Android build on Windows. Drop it
+# once a rules_android release does.
+single_version_override(
+    module_name = "rules_android",
+    patch_strip = 1,
+    patches = [
+        "//patches:rules_android_no_initial_heap.patch",
+        # rules_android puts the -A and -R arguments of `aapt2 link` on its
+        # command line, one per library, and an app with about a hundred
+        # libraries passes Windows' 32,767-character limit. The patch writes -R
+        # to a file by length rather than only past 200 entries, and leaves out
+        # asset directories with nothing to package. Drop it once a
+        # rules_android release does.
+        "//patches:rules_android_aapt2_command_length.patch",
+        # aapt2 on Windows names a file in a subdirectory of an assets
+        # directory with a backslash (`assets/flutter_assets\kernel_blob.bin`),
+        # so the app finds none of its Flutter assets. The patch makes every
+        # path in the linked APK '/'-separated. Applies after the one above.
+        # Drop it once aapt2 or rules_android does.
+        "//patches:rules_android_aapt2_asset_paths.patch",
+    ],
+)
+
+bazel_dep(name = "rules_java", version = "9.9.0")
+
+# The Android SDK and NDK, downloaded at pinned versions and checked against
+# their checksums rather than found on the machine, so the build needs no
+# `ANDROID_HOME` or `ANDROID_NDK_HOME`. `.bazelrc` accepts their licences.
+bazel_dep(name = "hermetic_android_toolchains", version = "0.5.0", dev_dependency = True)
+
+android = use_extension("@hermetic_android_toolchains//:extensions.bzl", "android", dev_dependency = True)
+
+# The Android platform the app compiles against, and the build tools: those
+# of a `flutter create` app (Flutter's `compileSdkVersion`), which the Android
+# Gradle plugin of the Gradle-built host app
+# (plugin_example/add_to_app_host/android) needs.
+android.sdk(
+    build_tools_version = "36.0.0",
+    version = "36",
+)
+
+# The NDK CC toolchain, used for native and FFI deps built for Android and
+# to strip the engine's native libraries, as a Gradle build does: the NDK
+# Flutter's Gradle plugin builds with. `api_level` is your app's
+# `min_sdk_version` (24 unless you set it).
+android.ndk(
+    api_level = 24,
+    version = "r28c",
+)
+use_repo(android, "androidndk", "androidsdk")
+
+# Every module's `@androidsdk` and `@androidndk` (rules_android's,
+# rules_android_ndk's, rules_flutter's) are these.
+rules_android_sdk = use_extension(
+    "@rules_android//rules/android_sdk_repository:rule.bzl",
+    "android_sdk_repository_extension",
+    dev_dependency = True,
+)
+
+override_repo(rules_android_sdk, "androidsdk")
+
+rules_android_ndk = use_extension(
+    "@rules_android_ndk//:extension.bzl",
+    "android_ndk_repository_extension",
+    dev_dependency = True,
+)
+
+override_repo(rules_android_ndk, "androidndk")
+
+register_toolchains(
+    "@androidndk//:all",
+    "@androidsdk//:all",
+    dev_dependency = True,
+)
+
+# What the plugins' Gradle builds declare, joining rules_flutter's artifacts
+# in one resolution, with a lock of `//plugin_example`'s.
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(
+    name = "rules_flutter_maven",
+    artifacts = [
+        "androidx.annotation:annotation:1.10.0",
+        "androidx.browser:browser:1.9.0",
+        "androidx.core:core:1.17.0",
+        # Named as an AAR: see `firebase-common` below.
+        "androidx.datastore:datastore-preferences:aar:1.2.1",
+        "androidx.datastore:datastore:1.2.1",
+        "androidx.media:media:1.7.0",
+        "androidx.preference:preference:1.2.1",
+        # The -ktx companions Gradle aligns with their main artifacts through
+        # the main artifacts' Gradle module metadata, which Coursier does not
+        # read. Left at the old versions preference 1.2.1 brings, their classes
+        # would conflict with the main artifacts': `bazel run
+        # //plugin_example:plugin_android_maven_artifacts` prints these.
+        "androidx.activity:activity-ktx:1.9.3",
+        "androidx.collection:collection-ktx:1.4.2",
+        "androidx.core:core-ktx:1.17.0",
+        "androidx.fragment:fragment-ktx:1.8.9",
+        "androidx.lifecycle:lifecycle-runtime-ktx:2.10.0",
+        "androidx.lifecycle:lifecycle-viewmodel-ktx:2.10.0",
+        "androidx.savedstate:savedstate-ktx:1.4.0",
+    ],
+    boms = ["com.google.firebase:firebase-bom:35.1.0"],
+    known_contributing_modules = ["rules_flutter"],
+    lock_file = "//plugin_example:rules_flutter_maven_install.json",
+    repositories = [
+        "https://maven.google.com",
+        "https://repo1.maven.org/maven2",
+    ],
+)
+
+# firebase_core's, at the version of the Firebase BoM above. Its POM declares
+# `androidx.datastore:datastore-preferences` with `<type>jar</type>`, which
+# Gradle's module metadata overrides with the AAR. Pinned with that edge,
+# rules_jvm_external records the artifact once, as a jar with the AAR's
+# checksum, and its fetch fails. Without the edge, and with the AAR named
+# in `artifacts`, the lock holds each file with its own checksum.
+maven.artifact(
+    name = "rules_flutter_maven",
+    artifact = "firebase-common",
+    exclusions = ["androidx.datastore:datastore-preferences"],
+    group = "com.google.firebase",
+)
+
+# cloud_firestore's Gradle build excludes these from what firebase-firestore
+# brings, which `artifacts` cannot say: `bazel run
+# //plugin_example:firebase_android_maven_artifacts` prints this tag.
+maven.artifact(
+    name = "rules_flutter_maven",
+    artifact = "firebase-firestore",
+    exclusions = [
+        "com.fasterxml.jackson.core:jackson-databind",
+        "com.google.truth:truth",
+        "junit:junit",
+        "org.mockito:mockito-core",
+    ],
+    group = "com.google.firebase",
+)
+use_repo(maven, "rules_flutter_maven")
+
+# The POMs of the engine's Maven artifacts for Flutter 3.50.1 (engine
+# 4d357148...), in debug and release, which the POM of `flutter_android_aar`'s
+# module names. `//plugin_example:verify_android_aar_resolves_test` resolves
+# the repository's coordinates against these, with no network at test time;
+# bumping `flutter_version` above means pinning the new engine's here too, and
+# the test names any coordinate that has no pin.
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "flutter_maven_flutter_embedding_debug",
+    sha256 = "a42c39389acecb30eaec0277a88031111378a3c3e49ab6114a1664ffb4d20340",
+    url = "https://storage.googleapis.com/download.flutter.io/io/flutter/flutter_embedding_debug/1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7/flutter_embedding_debug-1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7.pom",
+)
+
+http_file(
+    name = "flutter_maven_armeabi_v7a_debug",
+    sha256 = "88d92611dc5c1233924fe08e1e5c6f2b2f5fcd1ddbbe5cd4057b60aa29fcf5f8",
+    url = "https://storage.googleapis.com/download.flutter.io/io/flutter/armeabi_v7a_debug/1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7/armeabi_v7a_debug-1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7.pom",
+)
+
+http_file(
+    name = "flutter_maven_arm64_v8a_debug",
+    sha256 = "d07e8ef22c217e5ae3708b9a622e5f59a6178601984340753025dcf2c640f4c8",
+    url = "https://storage.googleapis.com/download.flutter.io/io/flutter/arm64_v8a_debug/1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7/arm64_v8a_debug-1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7.pom",
+)
+
+http_file(
+    name = "flutter_maven_x86_64_debug",
+    sha256 = "90335c64cc982c88a2c71df374f5e5c3b04b7d968e3e350967221a32a4930db9",
+    url = "https://storage.googleapis.com/download.flutter.io/io/flutter/x86_64_debug/1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7/x86_64_debug-1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7.pom",
+)
+
+http_file(
+    name = "flutter_maven_flutter_embedding_release",
+    sha256 = "ceddaf3165f3e1e4125e6165c1fc1ce0499e038b75e5c4114eb5bfd036aed557",
+    url = "https://storage.googleapis.com/download.flutter.io/io/flutter/flutter_embedding_release/1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7/flutter_embedding_release-1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7.pom",
+)
+
+http_file(
+    name = "flutter_maven_armeabi_v7a_release",
+    sha256 = "894c228e83ddd1a3f2c8d4a80ab6da53cf98eb3f9591303b91ab29e254c20b5a",
+    url = "https://storage.googleapis.com/download.flutter.io/io/flutter/armeabi_v7a_release/1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7/armeabi_v7a_release-1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7.pom",
+)
+
+http_file(
+    name = "flutter_maven_arm64_v8a_release",
+    sha256 = "68c5fe4c8ac251a471cb73a72a37db952e440f616979847db4eed8c6e4d87382",
+    url = "https://storage.googleapis.com/download.flutter.io/io/flutter/arm64_v8a_release/1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7/arm64_v8a_release-1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7.pom",
+)
+
+http_file(
+    name = "flutter_maven_x86_64_release",
+    sha256 = "4accb920da6f0e7a3f3278d6806f807890a4e250a53a7caa5783bf3c2bc6256c",
+    url = "https://storage.googleapis.com/download.flutter.io/io/flutter/x86_64_release/1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7/x86_64_release-1.0.0-4d35714800b9266b6693a58e1225ecd7e9e45ed7.pom",
+)
+
+# The Gradle-built host app of plugin_example/add_to_app_host/android builds
+# offline, from what these pin: the Gradle distribution its Android Gradle
+# plugin needs (the version and plugin `flutter create` writes), and a Maven
+# repository of every artifact the build resolves, from the lock
+# `bazel run --config=deep //plugin_example:record_gradle_host_repository`
+# writes. Its JDK is the Java runtime .bazelrc names, and its Android SDK the
+# one above.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "gradle",
+    build_file_content = """
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "lib/agents/gradle-instrumentation-agent-9.3.1.jar",
+    "lib/gradle-gradle-cli-main-9.3.1.jar",
+])
+
+filegroup(
+    name = "distribution",
+    srcs = glob(["**"], exclude = ["BUILD.bazel", "REPO.bazel"]),
+)
+""",
+    sha256 = "b266d5ff6b90eada6dc3b20cb090e3731302e553a27c5d3e4df1f0d76beaff06",
+    strip_prefix = "gradle-9.3.1",
+    url = "https://services.gradle.org/distributions/gradle-9.3.1-bin.zip",
+)
+
+gradle_offline_repository = use_repo_rule("@rules_flutter//tools/e2e_testing:gradle_offline_repository.bzl", "gradle_offline_repository")
+
+gradle_offline_repository(
+    name = "gradle_host_maven",
+    lock = "//plugin_example:add_to_app_host/android/gradle_repository.json",
+)
 
 # Hermetic C++ toolchain for Linux arm64 execution platforms, so a C++ tool
 # built for the exec platform (zipper, xmllint) can be compiled when Bazel runs

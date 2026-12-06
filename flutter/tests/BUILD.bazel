@@ -54,12 +54,14 @@ load(":flutter_test_bootstrap_test.bzl", "flutter_test_bootstrap_test_suite")
 load(":flutter_test_flavor_test.bzl", "flutter_test_flavor_test_suite")
 load(":flutter_test_runfiles_test.bzl", "flutter_test_runfiles_test_suite")
 load(":flutter_test_tags_test.bzl", "flutter_test_tags_test_suite")
+load(":font_fallback_table_test.bzl", "font_fallback_table_test_suite")
 load(":framework_source_test.bzl", "framework_source_test_suite")
 load(":gradle_dependency_forms_test.bzl", "gradle_dependency_forms_test_suite")
 load(":gradle_dependency_gaps_test.bzl", "gradle_dependency_gaps_test_suite")
 load(":gradle_script_test.bzl", "gradle_script_test_suite")
 load(":ios_test.bzl", "ios_test_suite")
 load(":language_version_test.bzl", "language_version_test_suite")
+load(":library_annotation_test.bzl", "library_annotation_test_suite")
 load(":linux_runner_defines_test.bzl", "linux_runner_defines_test_suite")
 load(":linux_sysroot_link_test.bzl", "linux_sysroot_link_test_suite")
 load(":macos_test.bzl", "macos_test_suite")
@@ -72,16 +74,13 @@ load(":native_sources_test.bzl", "native_sources_test_suite")
 load(":notices_test.bzl", "notices_test_suite")
 load(":package_identity_test.bzl", "package_identity_test_suite")
 load(":path_mapping_test.bzl", "path_mapping_test_suite")
-load(":pinned_test.bzl", "pinned_test_suite")
 load(":platform_bundle_test.bzl", "platform_bundle_test_suite")
 load(":plist_merge_test.bzl", "plist_merge_test_suite")
 load(":plugin_registrant_test.bzl", "plugin_registrant_test_suite")
 load(":plugin_resolution_test.bzl", "plugin_resolution_test_suite")
 load(":profile_mode_test.bzl", "profile_mode_test_suite")
 load(":pub_cycle_test.bzl", "pub_cycle_test_suite")
-load(":pub_cycles_test.bzl", "pub_cycles_test_suite")
-load(":pub_reconcile_test.bzl", "pub_reconcile_test_suite")
-load(":pub_resolve_test.bzl", "pub_resolve_test_suite")
+load(":pub_plan_test.bzl", "pub_plan_test_suite")
 load(":pub_settings_test.bzl", "pub_settings_test_suite")
 load(":purls.bzl", "package_metadata_files")
 load(":recorded_uses_test.bzl", "recorded_uses_test_suite")
@@ -117,8 +116,6 @@ dart_package_metadata(
 versions_test_suite(name = "versions_test")
 
 download_digests_test_suite(name = "download_digests_test")
-
-pinned_test_suite(name = "pinned_test")
 
 artifact_urls_test_suite(name = "artifact_urls_test")
 
@@ -192,15 +189,11 @@ flutter_framework_package_test_suite(name = "flutter_framework_package_test")
 
 flutter_pub_package_sdk_source_test_suite(name = "flutter_pub_package_sdk_source_test")
 
-pub_reconcile_test_suite(name = "pub_reconcile_test")
+pub_plan_test_suite(name = "pub_plan_test")
 
 framework_source_test_suite(name = "framework_source_test")
 
 checkout_version_test_suite(name = "checkout_version_test")
-
-pub_cycles_test_suite(name = "pub_cycles_test")
-
-pub_resolve_test_suite(name = "pub_resolve_test")
 
 pub_settings_test_suite(name = "pub_settings_test")
 
@@ -230,7 +223,7 @@ flutter_sdk_flag_release_test(
 flutter_sdk_flag_undeclared_test(
     name = "sdk_flag_undeclared_test",
     declared = "flutter",
-    target_under_test = "@flutter_toolchains//:undeclared_sdk",
+    target_under_test = "@flutter_toolchains//missing:undeclared_sdk",
 )
 
 flutter_pub_package_test_suite(name = "flutter_pub_package_test")
@@ -377,6 +370,8 @@ recorded_uses_test_suite(name = "recorded_uses_test")
 
 engine_out_dirs_test_suite(name = "engine_out_dirs_test")
 
+font_fallback_table_test_suite(name = "font_fallback_table_test")
+
 shader_compile_test_suite(name = "shader_compile_test")
 
 toolchains_repo_test_suite(name = "toolchains_repo_test")
@@ -400,6 +395,8 @@ code_asset_native_library_test_suite(name = "code_asset_native_library_test")
 apple_engine_test_suite(name = "apple_engine_test")
 
 apple_plugin_settings_test_suite(name = "apple_plugin_settings_test")
+
+library_annotation_test_suite(name = "library_annotation_test")
 
 apple_version_check_test_suite(name = "apple_version_check_test")
 
@@ -426,6 +423,15 @@ build_test(
 build_test(
     name = "chrome_runner_build_test",
     targets = ["//flutter/integration_test:chrome"],
+)
+
+# The pinned Noto fallback fonts of the selected SDK's release download, verify
+# and unpack, and the target a web integration test lists in its program analyses
+# with them and the toolchain's Roboto. Fetched only here and by a web
+# integration test that serves them.
+build_test(
+    name = "web_test_fonts_build_test",
+    targets = ["//flutter/integration_test:web_fonts"],
 )
 
 # The pinned Android emulator and system image of this host download, verify

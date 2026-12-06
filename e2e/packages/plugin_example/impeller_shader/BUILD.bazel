@@ -1,0 +1,93 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@rules_flutter//flutter:android.bzl", "flutter_android_app")
+load("@rules_flutter//flutter:defs.bzl", "dart_package_metadata", "flutter_application")
+load("@rules_flutter//flutter:ios.bzl", "flutter_ios_app", "flutter_ios_simulator_build_test")
+load("@rules_flutter//flutter:macos.bzl", "flutter_macos_app")
+load("@rules_flutter//tools/e2e_testing:compile_fail_test.bzl", "compile_fail_test")
+
+dart_package_metadata(
+    name = "pubspec-metadata",
+    package_name = "impeller_shader_app",
+)
+
+# A package shader SkSL cannot compile (pkg/shaders/indexed.frag indexes a
+# uniform array in a loop). It builds for the platforms that render with
+# Impeller, with a warning, as under `flutter build`; a web build of it fails,
+# since web compiles SkSL alone. The app draws with it and checks the pixel
+# (lib/main.dart).
+flutter_application(
+    name = "app_flutter",
+    main = "lib/main.dart",
+    package = ":pubspec-metadata",
+    deps = [
+        "//plugin_example/impeller_shader/pkg",
+        "@plugin_deps//:flutter",
+        "@plugin_deps//:material_ui",
+    ],
+)
+
+flutter_macos_app(
+    name = "app_macos",
+    application = ":app_flutter",
+    bundle_id = "com.example.impellershader",
+    tags = ["manual"],
+)
+
+flutter_ios_app(
+    name = "app_ios",
+    application = ":app_flutter",
+    bundle_id = "com.example.impellershader",
+    tags = ["manual"],
+)
+
+flutter_android_app(
+    name = "app_android",
+    application = ":app_flutter",
+    application_id = "com.example.impellershader",
+    tags = ["manual"],
+)
+
+# The same shader with SkSL required: the build must fail. `manual`, since it
+# does not build; `:app_flutter_sksl_required_test` runs its shader compiles
+# and passes only when `pkg/shaders/indexed.frag`'s fails so.
+flutter_application(
+    name = "app_flutter_sksl_required",
+    main = "lib/main.dart",
+    package = ":pubspec-metadata",
+    require_sksl_shaders = True,
+    tags = ["manual"],
+    deps = [
+        "//plugin_example/impeller_shader/pkg",
+        "@plugin_deps//:flutter",
+        "@plugin_deps//:material_ui",
+    ],
+)
+
+compile_fail_test(
+    name = "app_flutter_sksl_required_test",
+    size = "small",
+    mnemonics = ["FlutterShaderCompile"],
+    output_contains = [
+        "error: 13: loop index must be compared with a constant expression",
+        "Shader plugin_example/impeller_shader/pkg/shaders/indexed.frag does not compile for Skia (SkSL), " +
+        "and this target sets require_sksl_shaders, so it is an error rather than a warning.",
+    ],
+    target = ":app_flutter_sksl_required",
+)
+
+build_test(
+    name = "impeller_shader_build_test",
+    targets = [":app_android"],
+)
+
+build_test(
+    name = "impeller_shader_macos_build_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [":app_macos"],
+)
+
+flutter_ios_simulator_build_test(
+    name = "impeller_shader_ios_build_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [":app_ios"],
+)

@@ -1,7 +1,16 @@
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "int_flag", "string_flag")
-load("//flutter/private:flutter_material_icons.bzl", "flutter_material_icons")
 load("//tools/bzl_deps_guard:inputs.bzl", "bzl_library_inputs")
+
+# Every build in a module with rules_flutter in its graph loads this package,
+# with or without a Flutter target: it holds the toolchain types and the `sdk`
+# flag the registered toolchains read (`@flutter_toolchains`). So it loads
+# nothing of rules_flutter's rules, and its targets that need them are aliases
+# to packages a build loads only when it uses them. The module's package
+# metadata is not applied: its package loads all of rules_flutter's rules, and
+# nothing here is code a program ships. //tools/bzl_deps_guard:repository_bzl_libraries_test
+# checks all of this.
+package(default_package_metadata = [])
 
 # This is the target rule authors should put in their "toolchains"
 # attribute in order to get a runtime for the correct platform.
@@ -159,6 +168,31 @@ bool_flag(
     visibility = ["//visibility:public"],
 )
 
+# Compresses the Dart program a debug Android app carries (`kernel_blob.bin`,
+# `isolate_snapshot_data` and `vm_snapshot_data` in its `flutter_assets/`).
+# By default a `-c dbg` APK stores them uncompressed: deflating the kernel,
+# 80 MB or more, is nearly all of the ten seconds that repackaging the APK
+# takes after a one-line Dart edit, and storing it takes one second. The APK
+# grows by about 60 MB. Turn it on where the APK's size matters more than the
+# edit loop, such as an install over wireless adb:
+#
+#   bazel build -c dbg --@rules_flutter//flutter:compress_android_debug_program //app
+#
+# Release and profile APKs hold none of these files, so it changes nothing there.
+bool_flag(
+    name = "compress_android_debug_program",
+    build_setting_default = False,
+    # It describes the app, and no build tool reads it.
+    scope = "target",
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "compressed_android_debug_program",
+    flag_values = {":compress_android_debug_program": "true"},
+    visibility = ["//visibility:public"],
+)
+
 # Release mode: `-c opt` without the profile flag. Used by select() in macros.
 config_setting(
     name = "release",
@@ -204,13 +238,12 @@ int_flag(
 )
 
 # Apps that use Material widgets list this in their flutter_application(
-# deps = [...]) to bundle MaterialIcons-Regular.otf into flutter_assets/.
-# Backed by the active flutter toolchain — the file ships with every
-# flutter_engine_artifacts repo, but the file label is platform-specific,
-# so a small custom rule resolves it via ctx.toolchains[...] instead of
-# requiring callers to select() on the host platform.
-flutter_material_icons(
+# deps = [...]) to bundle MaterialIcons-Regular.otf into flutter_assets/. The
+# rule is in its own package: this one is loaded by every build, and loads
+# nothing of rules_flutter's rules.
+alias(
     name = "material_icons",
+    actual = "//flutter/material_icons",
     visibility = ["//visibility:public"],
 )
 
@@ -403,10 +436,10 @@ bzl_library(
     visibility = ["//visibility:public"],
     deps = [
         ":local_sdk",
+        "//flutter/private:artifact_urls",
         "//flutter/private:constants",
         "//flutter/private:custom_sdks",
         "//flutter/private:engine_labels",
-        "//flutter/private:engine_out_dirs",
         "//flutter/private:flutter_android_emulator_repo",
         "//flutter/private:flutter_chrome_for_testing",
         "//flutter/private:flutter_dev_root_repo",
@@ -416,7 +449,7 @@ bzl_library(
         "//flutter/private:flutter_material_fonts_repo",
         "//flutter/private:flutter_sdk_toolchains_repo",
         "//flutter/private:flutter_sdks_repo",
-        "//flutter/private:flutter_web_sdk_repo",
+        "//flutter/private:flutter_web_test_fonts_repo",
         "//flutter/private:linux_runtime_pins",
         "//flutter/private:local_engine",
         "//flutter/private:pub_extension",
@@ -424,6 +457,7 @@ bzl_library(
         "//flutter/private:toolchain_version",
         "//flutter/private:toolchains_repo",
         "//flutter/private:versions",
+        "@rules_dart//dart:custom_sdks",
         "@rules_dart//dart:repositories",
     ],
 )
@@ -449,14 +483,6 @@ bzl_library(
         ":engine",
         ":providers",
     ],
-)
-
-# Every .bzl in this package, for //tools/download_guard, which reads them for
-# download calls that could fetch unverified bytes.
-filegroup(
-    name = "bzl_sources",
-    srcs = glob(["*.bzl"]),
-    visibility = ["//tools/download_guard:__pkg__"],
 )
 
 # What //tools/bzl_deps_guard reads of this package and those below it.

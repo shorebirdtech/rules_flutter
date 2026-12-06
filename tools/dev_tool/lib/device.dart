@@ -48,6 +48,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clock/clock.dart';
+import 'package:flutter_rule_tools/copy_input.dart';
 import 'package:path/path.dart' as p;
 
 import 'app_log.dart';
@@ -153,12 +154,19 @@ Future<ProcessResult> runProcessBounded(
   required Map<String, String> environment,
   required Duration bound,
   required String what,
+
+  /// Given everything the helper has written on stdout so far, each time it
+  /// writes more: for a caller that tells its progress from what it says.
+  void Function(String stdoutSoFar)? onStdout,
 }) async {
   final process = await start(executable, arguments, environment);
   final out = StringBuffer();
   final err = StringBuffer();
   final drained = Future.wait([
-    process.stdout.transform(utf8.decoder).forEach(out.write),
+    process.stdout.transform(utf8.decoder).forEach((chunk) {
+      out.write(chunk);
+      onStdout?.call('$out');
+    }),
     process.stderr.transform(utf8.decoder).forEach(err.write),
   ]);
   final int exitCode;
@@ -166,10 +174,17 @@ Future<ProcessResult> runProcessBounded(
     exitCode = await process.exitCode.timeout(bound);
   } on TimeoutException {
     process.kill(ProcessSignal.sigkill);
+    // Until it has exited it is still a child this tool must not leave
+    // behind, and the tool's exit would kill it again and report it as one
+    // teardown missed. SIGKILL cannot be refused, so the wait is short; one
+    // that is not is reported, not waited out.
+    final exited = await _exitedWithin(process, bound);
     throw HelperTimedOut(
       '$what (pid ${process.pid}) did not answer within '
-      '${bound.inMilliseconds}ms and was killed. What it had written by then, '
-      'on stderr: ${err.isEmpty ? '(nothing)' : err}',
+      '${bound.inMilliseconds}ms and was killed'
+      '${exited ? '' : ', and had not exited ${bound.inMilliseconds}ms later'}'
+      '. What it had written by then, on stderr: '
+      '${err.isEmpty ? '(nothing)' : err}',
     );
   }
   await drained;
@@ -233,7 +248,15 @@ class AppInstance {
     this.auxiliaryProcesses = const [],
     this.scratchDirs = const [],
     this.outputPumps = const [],
+    this.unservedRequests = _noRequests,
   }) : logs = logs ?? AppLogStream();
+
+  static List<String> _noRequests() => const [];
+
+  /// The requests the app made of a directory its server answers beside its
+  /// bundle (`StaticWebServer.mounts`) that the directory could not answer,
+  /// read when the run ends. Empty for an app that has none.
+  final List<String> Function() unservedRequests;
 
   /// Cancel every [outputPumps] reader, so no pipe subscription outlives the
   /// run. Safe to call more than once.
@@ -513,7 +536,9 @@ abstract class Device {
   /// argument, so it cannot be turned on afterwards. The app then sits at
   /// `PauseStart` until a debugger resumes it — which is the point, and also
   /// why nothing that needs a running framework (a first frame, a service
-  /// extension, an `app.*` command) will answer until it does.
+  /// extension, an `app.*` command) will answer until it does. Isolates the
+  /// app starts once resumed run as usual: the launch lets them go once the
+  /// root is seen holding (`VmServiceClient.releaseIsolatesStartedLater`).
   bool startPaused = false;
 
   /// The build mode of the app this device will launch.
@@ -531,9 +556,14 @@ abstract class Device {
   /// where they do not.
   bool get usesWindowsPaths => false;
 
-  /// Whether the app runs on this machine's filesystem, so a directory the app
-  /// made (its devFS) can be deleted from here once the app has exited.
-  bool get sharesHostFilesystem => false;
+  /// Whether the tool, rather than the app, deletes the app's devFS, once the
+  /// app has exited.
+  ///
+  /// Only where the running app cannot delete it itself and the directory is
+  /// one this process may delete: a Windows app holds files of its devFS open,
+  /// and Windows refuses to delete an open file. Elsewhere the app is asked
+  /// (`_deleteDevFS`) before it stops, as `flutter run` does.
+  bool get deletesDevFSAfterExit => false;
 
   /// Display name for this device.
   String get name;
@@ -679,8 +709,10 @@ class MacOSDevice extends Device {
   @override
   String get name => 'macOS';
 
-  @override
-  bool get sharesHostFilesystem => true;
+  /// The app deletes its own devFS. A sandboxed app makes it in its container
+  /// (`~/Library/Containers/<bundle id>/Data/tmp`), which macOS's protection of
+  /// other apps' data holds this process out of: each file operation there
+  /// waits on that check, and a recursive delete of the devFS never finished.
 
   final _scratch = _LaunchScratch();
 
@@ -993,9 +1025,6 @@ class LinuxDevice extends Device {
   String get name => 'Linux';
 
   @override
-  bool get sharesHostFilesystem => true;
-
-  @override
   List<String> get buildArgs => Platform.isLinux
       ? const []
       : const ['--platforms=@rules_flutter//flutter/platforms:linux_x64'];
@@ -1127,7 +1156,7 @@ class WindowsDevice extends Device {
   bool get usesWindowsPaths => true;
 
   @override
-  bool get sharesHostFilesystem => true;
+  bool get deletesDevFSAfterExit => true;
 
   @override
   LaunchBundleParts? get launchBundleParts => const LaunchBundleParts(
@@ -1223,7 +1252,7 @@ class WindowsDevice extends Device {
     final source = FileSystemEntity.typeSync(appPath);
     if (source != FileSystemEntityType.directory) {
       final dest = p.join(staging.path, p.basename(appPath));
-      File(appPath).copySync(dest);
+      copyInput(appPath, dest);
       return dest;
     }
 
@@ -1236,7 +1265,7 @@ class WindowsDevice extends Device {
         Directory(target).createSync(recursive: true);
       } else if (entity is File) {
         Directory(p.dirname(target)).createSync(recursive: true);
-        entity.copySync(target);
+        copyInput(entity.path, target);
       }
     }
     return dest.path;
@@ -3591,6 +3620,10 @@ class IOSDevice extends Device {
   /// devicectl --console process for stdout capture (killed on stop).
   Process? _consoleLauncherProcess;
 
+  /// The `devicectl device install app` in flight, stopped if the launch is
+  /// abandoned while it runs.
+  Process? _installProcess;
+
   /// lldb process for debugger attachment (killed on stop).
   Process? _lldbProcess;
 
@@ -3610,12 +3643,37 @@ class IOSDevice extends Device {
   /// Set by [abandonLaunch]: the launch in flight must start nothing more.
   bool _launchAbandoned = false;
 
+  /// Completed by [abandonLaunch], for a launch step that waits on the device
+  /// rather than on a helper the abandonment reaps.
+  Completer<void> _abandoned = Completer<void>();
+
   /// How long a launch looks for the VM service, over a cable and over the
   /// network. A backstop for a launch that will never succeed, not an
   /// estimate: see [applyTimeout] for why a debug launch here is this slow.
   /// Settable so a test can drive the expiry.
   Duration wiredVmServiceBudget = const Duration(minutes: 5);
   Duration wirelessVmServiceBudget = const Duration(minutes: 15);
+
+  /// How long `devicectl device install app` may run, over a cable and over
+  /// the network, before the launch stops it and says what may hold it up:
+  /// this much, plus the bundle's size at the matching rate below.
+  ///
+  /// devicectl reports no progress while it waits on the phone (a locked
+  /// one, say) or while it copies, so the bound has to cover both from what
+  /// is known up front. Reaching the phone takes a fraction of a second once
+  /// it is unlocked, and a 132 MB debug app then copied over a cable in 3 to
+  /// 5 s, about 30-45 MB/s. The rates are about a tenth of that, so a bound
+  /// is reached by an install that is stuck, not by one that is big. The
+  /// network gets longer for a slower link. Settable so a test can drive the
+  /// expiry.
+  Duration wiredInstallBound = const Duration(seconds: 60);
+  Duration wirelessInstallBound = const Duration(minutes: 2);
+  int wiredInstallBytesPerSecond = 4 << 20;
+  int wirelessInstallBytesPerSecond = 1 << 20;
+
+  /// When an install still running is said to be slow, with what to check on
+  /// the phone. Settable so a test does not wait it out.
+  Duration installSlowAfter = const Duration(seconds: 10);
 
   IOSDevice({
     String? udid,
@@ -3838,6 +3896,7 @@ class IOSDevice extends Device {
   @override
   Future<void> abandonLaunch() async {
     _launchAbandoned = true;
+    if (!_abandoned.isCompleted) _abandoned.complete();
     await _abandonLaunch();
   }
 
@@ -3883,6 +3942,7 @@ class IOSDevice extends Device {
     AppLogListener? onLog,
   }) async {
     _launchAbandoned = false;
+    _abandoned = Completer<void>();
     final info = await _resolveInfo();
 
     // Extract .app from .ipa if needed — devicectl install requires .app.
@@ -3893,28 +3953,17 @@ class IOSDevice extends Device {
       _scratch.hold(extracted.dir);
     }
 
+    // Created before the install, so that a slow install says so where the
+    // rest of the launch's progress goes.
+    final logs = _newAppLogs(onLog);
+
     // Install with JSON output to capture installationURL — the only handle on
     // the process this launch goes on to attach a debugger to.
     final installationUrl = await withTempDir('flutter_install_', (
       installJsonDir,
     ) async {
       final installJsonPath = p.join(installJsonDir.path, 'install.json');
-
-      final installResult = await _runProcess('xcrun', [
-        'devicectl',
-        'device',
-        'install',
-        'app',
-        '--device',
-        info.udid,
-        '--json-output',
-        installJsonPath,
-        installPath,
-      ]);
-      if (installResult.exitCode != 0) {
-        throw StateError('devicectl install failed: ${installResult.stderr}');
-      }
-
+      await _install(info, installPath, installJsonPath, logs);
       return _readInstallationUrl(installJsonPath, installPath);
     });
 
@@ -3937,8 +3986,6 @@ class IOSDevice extends Device {
     //      logs or its mDNS advertisement, whichever comes first; wirelessly
     //      by the advertisement
     final debug = buildMode == BuildMode.debug;
-
-    final logs = _newAppLogs(onLog);
 
     // Step 1: Launch with --console to capture the app's output.
     //
@@ -4026,16 +4073,24 @@ class IOSDevice extends Device {
     // Step 3: In debug, attach lldb. Otherwise devicectl, which runs until the
     // app exits, is both the log source and the process the run watches.
     final Process process;
+    // Ends when the app does. Under the debugger that is lldb's to say: it
+    // quits once it has reported the app's exit or a stop it cannot resume,
+    // while devicectl's console can end with the app still up. Without one,
+    // devicectl runs exactly as long as the app.
+    final Future<void> appGone;
     if (debug) {
-      process = await _attachDebugger(
+      final (:lldb, :done) = await _attachDebugger(
         info: info,
         processId: processId,
         logs: logs,
         consoleDone: consolePump.done,
       );
+      process = lldb;
+      appGone = done;
     } else {
       logs.closeWhen([consolePump.done]);
       process = _consoleLauncherProcess!;
+      appGone = consolePump.done;
     }
 
     // Step 4: Find the VM service.
@@ -4044,6 +4099,7 @@ class IOSDevice extends Device {
       bundleId: bundleId,
       installPath: installPath,
       logs: logs,
+      appGone: appGone,
     );
 
     return AppInstance(
@@ -4058,7 +4114,10 @@ class IOSDevice extends Device {
   ///
   /// Matches flutter_tools LLDB._selectDevice, _setBreakpoint,
   /// _attachToAppProcess, _resumeProcess.
-  Future<Process> _attachDebugger({
+  ///
+  /// Returns lldb, and when it has finished feeding [logs]: after it has
+  /// reported the app's exit, or a stop it cannot resume, and quit.
+  Future<({Process lldb, Future<void> done})> _attachDebugger({
     required IOSDeviceInfo info,
     required int processId,
     required AppLogStream logs,
@@ -4123,7 +4182,7 @@ class IOSDevice extends Device {
       'process continue',
       waitFor: RegExp(r'location added to breakpoint|Process \d+ resuming'),
     );
-    return lldb;
+    return (lldb: lldb, done: lldbDone);
   }
 
   /// The app's VM service, found and made reachable from here; or null for an
@@ -4137,11 +4196,15 @@ class IOSDevice extends Device {
   /// the release engine and leaves the declaration out
   /// (`flutter_ios_info_plist`), so without this check a run built that way
   /// would wait out the whole discovery budget.
+  ///
+  /// The wait ends early, with the reason, when [appGone] completes before
+  /// the app has announced the service, or when the launch is abandoned.
   Future<Uri?> _findVmService({
     required IOSDeviceInfo info,
     required String bundleId,
     required String installPath,
     required AppLogStream logs,
+    required Future<void> appGone,
   }) async {
     switch (buildMode) {
       case BuildMode.debug:
@@ -4198,7 +4261,27 @@ class IOSDevice extends Device {
     // Said plainly rather than left to the timeout, unless the log has already
     // found the service, when the refusal costs this run nothing.
     var refused = false;
+
+    // The app is gone before announcing the service once [watch] has read
+    // every line written up to its exit, none of them the announcement. The
+    // log hands a line to a listener a turn after it holds it, so the exit
+    // can arrive before the app's last words have been read.
+    int? goneAt;
+    var seen = 0;
+    void endIfGone() {
+      final at = goneAt;
+      if (at == null || seen < at || found.isCompleted) return;
+      final said = logs.read(-20).lines.map((l) => '  ${l.text}').join('\n');
+      found.completeError(
+        StateError(
+          'The app on $name exited before its Dart VM service appeared, so '
+          'there is nothing to attach to. What it last printed:\n$said',
+        ),
+      );
+    }
+
     final watch = logs.lines.listen((line) {
+      seen = line.index + 1;
       if (found.isCompleted) return;
       if (wired) {
         final match = vmServiceUriPattern.firstMatch(line.text);
@@ -4211,7 +4294,24 @@ class IOSDevice extends Device {
         refused = true;
         logs.add(_localNetworkRefused(bundleId));
       }
+      endIfGone();
     });
+    unawaited(
+      appGone.then((_) {
+        goneAt = logs.nextCursor;
+        endIfGone();
+      }),
+    );
+    unawaited(
+      _abandoned.future.then((_) {
+        if (found.isCompleted) return;
+        found.completeError(
+          StateError(
+            'The launch on $name was abandoned because the run is ending.',
+          ),
+        );
+      }),
+    );
 
     // Over a cable an mDNS failure on this host does not end the wait: the
     // console and the forward go through devicectl, lldb and usbmuxd, none of
@@ -4633,6 +4733,124 @@ if not error.Success():
     }
   }
 
+  /// Install [installPath] on the device, writing devicectl's JSON answer to
+  /// [jsonPath].
+  ///
+  /// devicectl reports no progress while an install waits on the phone or
+  /// copies, so the wait is bounded like the launch's other steps on the
+  /// device, by the bundle's size (see [wiredInstallBound]): [logs] is told
+  /// after [installSlowAfter] what the install is doing and what to check, and
+  /// at the bound the install is stopped and the launch fails saying the same.
+  ///
+  /// What the install is doing comes from devicectl's `--verbose` lines: it
+  /// says when it has the phone's developer services, after which it copies.
+  /// Before that it is waiting on the phone. Stopping devicectl part-way
+  /// leaves nothing in the way of the next install.
+  Future<void> _install(
+    IOSDeviceInfo info,
+    String installPath,
+    String jsonPath,
+    AppLogStream logs,
+  ) async {
+    final wireless = info.transport == IOSDeviceTransport.wireless;
+    final bytes = await _bundleBytes(installPath);
+    final perSecond = wireless
+        ? wirelessInstallBytesPerSecond
+        : wiredInstallBytesPerSecond;
+    final bound =
+        (wireless ? wirelessInstallBound : wiredInstallBound) +
+        Duration(
+          microseconds: bytes * Duration.microsecondsPerSecond ~/ perSecond,
+        );
+    final app = p.basename(installPath);
+    final size = '${(bytes / (1 << 20)).toStringAsFixed(0)} MB';
+    var copying = false;
+    String waiting() =>
+        'devicectl has not yet reached the phone\'s developer services. '
+        '$_installWaitsOnPhone';
+    String copyStalled() =>
+        'devicectl had reached the phone and was copying it ($size). '
+        '$_installCopyStalls';
+    final slow = Timer(installSlowAfter, () {
+      logs.add(
+        'Still installing $app ($size) on $name after '
+        '${installSlowAfter.inSeconds}s: '
+        '${copying ? 'devicectl is copying it.' : waiting()}',
+      );
+    });
+    final ProcessResult result;
+    try {
+      result = await runProcessBounded(
+        (exe, args, environment) async => _installProcess = await _startHelper(
+          exe,
+          args,
+          environment: environment,
+        ),
+        'xcrun',
+        [
+          'devicectl',
+          'device',
+          'install',
+          'app',
+          '--verbose',
+          '--device',
+          info.udid,
+          '--json-output',
+          jsonPath,
+          installPath,
+        ],
+        environment: const {},
+        bound: bound,
+        what: 'devicectl device install app',
+        onStdout: (said) => copying = said.contains(_installReachedPhone),
+      );
+    } on HelperTimedOut catch (e) {
+      throw StateError(
+        'Installing $app on $name did not finish within ${bound.inSeconds}s, '
+        'so it was stopped: ${copying ? copyStalled() : waiting()} '
+        'Then run again.\n'
+        '${e.message}',
+      );
+    } finally {
+      slow.cancel();
+      _installProcess = null;
+    }
+    if (result.exitCode != 0) {
+      throw StateError('devicectl install failed: ${result.stderr}');
+    }
+  }
+
+  /// What `devicectl --verbose` prints once it holds the phone's developer
+  /// services, the last line before it copies.
+  static const _installReachedPhone = 'Acquired usage assertion';
+
+  /// What holds an install up at the phone's end.
+  static const _installWaitsOnPhone =
+      'That is usually the phone waiting on someone: unlock it, and answer a '
+      '"Trust This Computer?" prompt if one is showing. The first install '
+      'after a phone restart or an Xcode update also mounts its developer '
+      'disk image, which takes longer.';
+
+  /// What holds up a copy already under way.
+  static const _installCopyStalls =
+      'A copy this slow has usually lost the connection, or the phone has '
+      'locked: check the cable (the network, for a wireless device), and '
+      'unlock the phone.';
+
+  /// The size of the bundle at [path], which is what an install copies.
+  ///
+  /// A path that is not there measures nothing: devicectl refuses it at once
+  /// and says why, which a bound cannot improve on.
+  static Future<int> _bundleBytes(String path) async {
+    final dir = Directory(path);
+    if (!dir.existsSync()) return 0;
+    var bytes = 0;
+    await for (final entry in dir.list(recursive: true, followLinks: false)) {
+      if (entry is File) bytes += await entry.length();
+    }
+    return bytes;
+  }
+
   /// The `installationURL` `devicectl install` reported, from its JSON output.
   ///
   /// Fatal when it is not there, because it is the *only* thing that can name
@@ -4774,6 +4992,11 @@ if not error.Success():
   /// readily as its target, and would in any case take out a concurrent
   /// session's forward.
   Future<void> _reapLaunchHelpers() async {
+    final install = _installProcess;
+    if (install != null) {
+      await _stopProcess('devicectl install', install, teardownBound);
+      _installProcess = null;
+    }
     final iproxy = _iproxyProcess;
     if (iproxy != null) {
       await _stopProcess('iproxy', iproxy, teardownBound);
@@ -5405,13 +5628,21 @@ class WebDevice extends Device {
   /// that runs, never another found on the host in its place.
   final String? _chromePath;
 
+  /// Directories the static server answers beside the bundle, by the URL path
+  /// under the page's base they are served at (`StaticWebServer.mounts`). A
+  /// test run's files that are not the bundle's: the fonts it serves in place
+  /// of Google's CDN.
+  final Map<String, String> _mounts;
+
   WebDevice({
     ProcessStarter? startProcess,
     ChromeProfiles? profiles,
     String? chromePath,
+    Map<String, String> mounts = const {},
   }) : _startProcess = startProcess ?? startChildProcess,
        _profiles = profiles ?? ChromeProfiles(),
-       _chromePath = chromePath;
+       _chromePath = chromePath,
+       _mounts = mounts;
 
   @override
   String get name => 'Chrome';
@@ -5533,6 +5764,14 @@ class WebDevice extends Device {
     final settled = Completer<void>();
     _launching = settled.future;
     try {
+      // Abandoned before it began: the teardown that abandoned it has stopped
+      // the module server too, and nothing is worth starting for a run that is
+      // ending. A `StateError`, as an abandonment mid-launch is.
+      if (_abandoned.isCompleted) {
+        throw StateError(
+          'The Chrome launch was abandoned because the run is ending.',
+        );
+      }
       await _reapAbandonedProfiles();
       if (_moduleServer != null) {
         return await _launchWithModuleServer(onLog);
@@ -5606,7 +5845,14 @@ class WebDevice extends Device {
     // `--web-launch-url` if given, the server's own URL otherwise — and
     // checked against the server that actually bound, which is the first
     // moment its port is known.
-    final url = options.launchUrlFor(_moduleServer!.uri!).toString();
+    final serverUri = _moduleServer!.uri;
+    if (serverUri == null) {
+      throw StateError(
+        'The web module server has stopped, so there is no page to launch the '
+        'browser on.',
+      );
+    }
+    final url = options.launchUrlFor(serverUri).toString();
     _appUrl = url;
 
     final session = await ChromeSession.launch(
@@ -5644,6 +5890,7 @@ class WebDevice extends Device {
     final staticServer = StaticWebServer(
       rootPath: appPath,
       options: options.server,
+      mounts: _mounts,
     );
     final serverBase = await staticServer.start();
 
@@ -5714,6 +5961,7 @@ class WebDevice extends Device {
       server: staticServer.server,
       logs: logs,
       outputPumps: [session.outputPump],
+      unservedRequests: () => staticServer.unservedMountRequests,
     );
   }
 
