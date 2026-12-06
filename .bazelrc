@@ -31,7 +31,7 @@ build --@rules_dart//dart:runner_snapshot
 # from building as well as from running: a test that is only filtered out of
 # running is still built, and what it needs fetched. `--config=deep` takes
 # them in: before a merge, in a Flutter version bump (docs/CHORES.md), and in
-# the weekly CI run.
+# a CI run started by hand.
 build --build_tag_filters=-deep
 test --test_tag_filters=-deep
 build:deep --build_tag_filters=
