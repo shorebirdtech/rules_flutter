@@ -1095,7 +1095,7 @@ toolchain, a bump) runs the workflow by hand on its branch before it lands, or
 the workspaces locally (§ "Quick reference: what to test when").
 
 `.github/workflows/ci.yaml` runs, on every push and pull request (the E2E
-and custom engine jobs on pushes to main only, above):
+and custom engine jobs not on pull requests, above):
 
 - `bazel test //...` in the repository root (Linux);
 - `bazel run @overhead//locks:check` (on macOS for the workspaces with Apple
