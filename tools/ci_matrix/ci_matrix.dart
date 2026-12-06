@@ -5,7 +5,7 @@
 // some `Lock files` job checks every tracked MODULE.bazel.lock, that
 // .gitattributes leaves every e2e/ entry but `smoke` out of the release
 // archive, and that every workspace with `deep`-tagged tests says what the
-// weekly `E2E deep` job runs them for.
+// `E2E deep` job runs them for.
 //
 //   dart run tools/ci_matrix/ci_matrix.dart       from the repository root
 //   bazel run //tools/ci_matrix
