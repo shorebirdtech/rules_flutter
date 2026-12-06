@@ -1,8 +1,9 @@
 # CI workflow for rules_flutter
 #
-# Runs repo-root tests (Starlark unit tests, the pre-commit hooks) and the e2e
-# tests on every push/PR, and weekly, when it also runs the `deep` tier of the
-# root and of the e2e workspaces that have one. Each e2e workspace runs on the
+# Runs repo-root tests (Starlark unit tests, the pre-commit hooks) on every
+# push and pull request, the e2e tests on pushes to main (not on pull requests:
+# the note below), and everything weekly, when it also runs the `deep` tier of
+# the root and of the e2e workspaces that have one. Each e2e workspace runs on the
 # operating systems where it exercises something no other job does; the `plan`
 # job reads which, and why, from tools/ci_matrix/e2e_matrix.dart.
 #
@@ -22,7 +23,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # Every job, E2E included, on any branch.
+  # The jobs of a push to main, E2E included, on any branch.
   workflow_dispatch:
   # Weekly, to catch breakage from outside: a new runner image, Bazel, or a
   # dependency that moved.
