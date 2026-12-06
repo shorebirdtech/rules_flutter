@@ -1,10 +1,18 @@
 # CI workflow for rules_flutter
 #
-# Runs repo-root tests (Starlark unit tests, the pre-commit hooks) and the e2e
-# tests on every push/PR, and weekly, when it also runs the `deep` tier of the
-# root and of the e2e workspaces that have one. Each e2e workspace runs on the
+# Runs repo-root tests (Starlark unit tests, the pre-commit hooks) on every
+# push and pull request, the e2e tests on pushes to main (not on pull requests:
+# the note below), along with the `deep` tier of the root and of the e2e
+# workspaces that have one. Each e2e workspace runs on the
 # operating systems where it exercises something no other job does; the `plan`
 # job reads which, and why, from tools/ci_matrix/e2e_matrix.dart.
+#
+# The E2E jobs and `custom-engine` run on pushes to main and when the
+# workflow is run by hand (Actions > CI > Run workflow, or `gh workflow run
+# ci.yaml --ref <branch>`), not on pull requests: they take most of CI's
+# runner time and rebuild each workspace from scratch, and a pull request's
+# checks are the rest. Run the workflow by hand on a branch whose change needs
+# them before it lands. docs/TESTING.md, "What CI covers".
 #
 # No job checks out rules_dart: every workspace fetches it as its MODULE.bazel
 # says, from the registry. Local sibling overrides live in gitignored `.bazelrc.user` files, which never
@@ -15,10 +23,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # Weekly, to catch breakage from outside: a new runner image, Bazel, or a
-  # dependency that moved.
-  schedule:
-    - cron: "0 9 * * 1"
+  # The jobs of a push to main, E2E and the `deep` tier included, on any
+  # branch.
+  workflow_dispatch:
 # A new push to a pull request or branch cancels its older runs. On main every
 # run gets its own group and runs to the end, so each commit there is tested.
 concurrency:
@@ -114,9 +121,10 @@ jobs:
           cache-save: false
       - name: bazel test //...
         run: bazel test //...
-      # The `deep` tier (.bazelrc): weekly, since its tests fetch extra SDKs.
+      # The `deep` tier (.bazelrc): not on pull requests, since its tests
+      # fetch extra SDKs.
       - name: bazel test //... --config=deep
-        if: github.event_name == 'schedule'
+        if: github.event_name != 'pull_request'
         run: bazel test //... --config=deep
   # The root's tests on Windows: the tests that only run there, and the unit
   # tests of the tools, whose file copies behave differently there. The output
@@ -292,6 +300,8 @@ jobs:
   # tool's custom_engine_e2e_test builds and checks them.
   custom-engine:
     name: Custom engine (stand-in checkout)
+    # Not on pull requests (the note at the top).
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     timeout-minutes: 150
     steps:
@@ -329,7 +339,7 @@ jobs:
         id: matrix
         run: dart run tools/ci_matrix/ci_matrix.dart >> "$GITHUB_OUTPUT"
   # The `deep` tier (each workspace's .bazelrc) of the e2e workspaces that have
-  # one, weekly like the root's (`Unit tests`). The `deep` tests are not in the
+  # one, on pushes to main and by hand like the root's (`Unit tests`). The `deep` tests are not in the
   # jobs above, which run a plain `bazel test //...`. They are the only tests of
   # a real Gradle build consuming our Android add-to-app output. Linux only: a
   # Gradle host needs the JDK and Android SDK Bazel downloads, and the table
@@ -339,7 +349,7 @@ jobs:
   e2e-deep:
     name: E2E deep (${{ matrix.workspace }}, ubuntu-latest)
     needs: plan
-    if: github.event_name == 'schedule'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -361,6 +371,8 @@ jobs:
     # entries of one module are two names.
     name: E2E (${{ matrix.workspace }}${{ matrix.targets != '//...' && format(' {0}', matrix.targets) || '' }}, ${{ matrix.os }}${{ matrix.startup != '' && ', symlinks' || '' }})
     needs: plan
+    # Not on pull requests (the note at the top).
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
     # Cold, a workspace fetches its own Flutter SDK, engine and toolchains.
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 180 || 90 }}

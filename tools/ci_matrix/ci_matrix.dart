@@ -6,8 +6,8 @@
 // .gitattributes leaves every e2e/ entry but `smoke` out of the release
 // archive, that an entry runs every top-level package of a module whose
 // entries name their packages (or unrunPackages says why none does), and that
-// every workspace with `deep`-tagged tests says what the weekly `E2E deep` job
-// runs them for.
+// every workspace with `deep`-tagged tests says what the `E2E deep` job runs
+// them for.
 //
 //   dart run tools/ci_matrix/ci_matrix.dart       from the repository root
 //   bazel run //tools/ci_matrix
