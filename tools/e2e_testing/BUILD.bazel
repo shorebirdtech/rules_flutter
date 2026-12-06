@@ -152,6 +152,12 @@ bzl_library(
 )
 
 bzl_library(
+    name = "android_debug_apk",
+    srcs = ["android_debug_apk.bzl"],
+    visibility = ["//visibility:public"],
+)
+
+bzl_library(
     name = "apple_analysis_test",
     srcs = ["apple_analysis_test.bzl"],
     visibility = ["//visibility:public"],
@@ -204,6 +210,7 @@ bzl_library(
     name = "gradle_offline_repository",
     srcs = ["gradle_offline_repository.bzl"],
     visibility = ["//visibility:public"],
+    deps = ["@rules_dart//dart:digest"],
 )
 
 bzl_library(

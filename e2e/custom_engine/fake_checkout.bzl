@@ -5,11 +5,12 @@ hold them (README.md, "Custom engines and frameworks"), with `args.gn`
 files written to match, so the adapters read a tree they cannot tell from a
 developer's, and the binaries in it are real and run.
 
-The iOS and Android out dirs are laid out the same way: `ios_debug_sim_arm64`
-(the simulator, a one-slice `Flutter.xcframework`), `ios_profile` and `ios_release`
-(devices), and `android_<mode>_arm64` and `android_<mode>_x64` (a `flutter.jar`,
-and the gen_snapshot of the AOT modes in `universal/`, where a Mac build puts the
-one that runs on both Mac CPUs).
+The iOS and Android out dirs are laid out the same way: on a Mac,
+`ios_debug_sim_arm64` (the simulator, a one-slice `Flutter.xcframework`),
+`ios_profile` and `ios_release` (devices); on both hosts, `android_<mode>`,
+`android_<mode>_arm64` and `android_<mode>_x64` (a `flutter.jar`, and the
+gen_snapshot of the AOT modes where that host's build puts it: `universal/` on a
+Mac, the lipo of both Mac CPUs, and `clang_x64/` on x86_64 Linux).
 
 The Linux and Windows out dirs (`linux_<mode>[_arm64]`, `win_<mode>`) are laid out
 the same way, as engines built on their own OS and read here for a cross build,
@@ -22,19 +23,21 @@ Every platform's AOT gen_snapshot is replaced by it. With
 kernel format, the web's version of the same mismatch.
 """
 
+load("@rules_dart//dart:digest.bzl", "pinned_sha256")
+
 # buildifier: disable=bzl-visibility
 load("@rules_flutter//flutter/private:generated_repos.bzl", "FLUTTER_VERSIONS")
 
-_RELEASE = "3.50.0"
+_RELEASE = "3.50.1"
 _OUT = "checkout/engine/src/out/"
 
 # Where Google publishes the release engine's Maven artifacts, and the sha256
 # of the release's `flutter_embedding_<mode>` POM in each mode.
 _MAVEN = "https://storage.googleapis.com/download.flutter.io"
 _EMBEDDING_POM_SHA256 = {
-    "debug": "daad09aff9bbb82e3db70d4ae8216dada1656ca56472bf4c1c98a04268c69c00",
-    "profile": "2d9e8ab5b73473de9dbe2cce6384ead301f199145e72ba7595a5059479a2fde3",
-    "release": "c45e083b9f758db6b795f02d1c05bff3de3c530befa0c37dceb616df1374f7b1",
+    "debug": "a42c39389acecb30eaec0277a88031111378a3c3e49ab6114a1664ffb4d20340",
+    "profile": "123ba6ae1825fecf0b2ed7f514f077547ddfd30f1cd9f5fb2ddf19d69680165d",
+    "release": "ceddaf3165f3e1e4125e6165c1fc1ce0499e038b75e5c4114eb5bfd036aed557",
 }
 
 def _args_gn(mode, revision, cpu = "arm64"):
@@ -226,6 +229,18 @@ def _fake_checkout_impl(rctx):
     rctx.file("checkout/bin/internal/material_fonts.version", meta.material_fonts_url + "\n")
     rctx.file("checkout/CHECKOUT", "A stand-in for a flutter/flutter checkout.\n")
     rctx.file("checkout/engine/src/ENGINE_SRC", "A stand-in for a checkout's engine source directory.\n")
+
+    # The fallback fonts the engine's own web tests read, which `gclient sync`
+    # fetches: here one font, in the layout of the real package, which a web
+    # integration test serves in place of Google's font CDN. The engine's
+    # table of fallback fonts names it: a checkout's fonts must hold every
+    # font its table names.
+    rctx.file("checkout/engine/src/flutter/third_party/google_fonts_for_unit_tests/notosans/v42/stand_in.woff2", "A stand-in for a Noto font.\n")
+    rctx.file(
+        "checkout/engine/src/flutter/lib/web_ui/lib/src/engine/font_fallback_data.dart",
+        "// A stand-in for the web engine's table of fallback fonts.\n" +
+        "final fallbackFonts = [NotoFont('Noto Sans', 'notosans/v42/stand_in.woff2')];\n",
+    )
     _dart_source(path, link)
 
     # The release gen_snapshot, or one of another VM.
@@ -276,9 +291,11 @@ def _fake_checkout_impl(rctx):
             framework = path("@flutter_desktop_engine_darwin-x64_{}//:engine/FlutterMacOS.framework/Versions/A/FlutterMacOS".format(mode)).dirname.dirname.dirname
             link(framework, out + "FlutterMacOS.xcframework/macos-arm64_x86_64/FlutterMacOS.framework")
 
-    # The iOS and Android out dirs are laid out from Apple-host gen_snapshots.
+    # The mobile out dirs, with this host's gen_snapshots: iOS only on a Mac.
+    other_gen = rctx.path("other_dart/gen_snapshot") if other else None
     if not on_linux:
-        _mobile_out_dirs(rctx, path, link, meta.engine_revision, other_gen = rctx.path("other_dart/gen_snapshot") if other else None)
+        _ios_out_dirs(rctx, path, link, meta.engine_revision, other_gen)
+    _android_out_dirs(rctx, path, link, meta.engine_revision, other_gen, host)
     _desktop_out_dirs(rctx, path, link, meta.engine_revision, on_linux)
     _web_out_dir(rctx, path, link, meta.engine_revision, rctx.attr.web_kernel_format_mismatch)
     _git_history(rctx)
@@ -353,10 +370,10 @@ def _web_out_dir(rctx, path, link, revision, mismatched):
     # The kernel format is the four bytes after the magic: 139, where Dart 3.14 writes 141.
     rctx.execute(["sh", "-c", "printf '\\000\\000\\000\\213' | dd of=\"$1\" bs=1 seek=4 conv=notrunc 2>/dev/null", "sh", patched])
 
-def _mobile_out_dirs(rctx, path, link, revision, other_gen):
-    """The iOS and Android out dirs: the official engines, laid out as ninja leaves them."""
+def _ios_out_dirs(rctx, path, link, revision, other_gen):
+    """The iOS out dirs: the official engines, laid out as ninja leaves them on a Mac."""
 
-    # iOS. The simulator engine is the debug one, for this Mac's CPU; the devices'
+    # The simulator engine is the debug one, for this Mac's CPU; the devices'
     # are the profile and release ones. Each xcframework holds one platform
     # directory, as one out dir's `flutter_framework` target makes it.
     ios = {
@@ -378,8 +395,12 @@ def _mobile_out_dirs(rctx, path, link, revision, other_gen):
         if mode != "debug":
             link(other_gen or path(ios_gen_snapshot[mode]), out + "universal/gen_snapshot_arm64")
 
-    # Android. A `flutter.jar` for each ABI and mode, and the gen_snapshot of
-    # each AOT mode that runs on this Mac.
+def _android_out_dirs(rctx, path, link, revision, other_gen, host):
+    """The Android out dirs: a `flutter.jar` for each ABI and mode, and the gen_snapshot of each AOT mode that runs on `host`."""
+
+    # A Mac build puts the host gen_snapshot in `universal/`, the lipo of both
+    # Mac CPUs; an x86_64 Linux build in its host toolchain's `clang_x64/`.
+    gen_snapshot_dir = "clang_x64" if host == "linux-x64" else "universal"
     for arch in ["arm", "arm64", "x64"]:
         jars = {
             "debug": "@flutter_stock_android_engine_{}//:debug/flutter.jar",
@@ -387,8 +408,8 @@ def _mobile_out_dirs(rctx, path, link, revision, other_gen):
             "release": "@flutter_stock_android_engine_{}//:flutter.jar",
         }
         gen_snapshots = {
-            "profile": "@flutter_cross_darwin-arm64_android-{}_profile//:gen_snapshot",
-            "release": "@flutter_cross_darwin-arm64_android-{}//:gen_snapshot",
+            "profile": "@flutter_cross_" + host + "_android-{}_profile//:gen_snapshot",
+            "release": "@flutter_cross_" + host + "_android-{}//:gen_snapshot",
         }
         for mode, jar in jars.items():
             # `tools/gn` names an out dir without the CPU that is a platform's default.
@@ -406,10 +427,10 @@ def _mobile_out_dirs(rctx, path, link, revision, other_gen):
                     rev = revision,
                 ),
                 output = out + pom + ".pom",
-                sha256 = _EMBEDDING_POM_SHA256[mode],
+                sha256 = pinned_sha256(pom + ".pom", _EMBEDDING_POM_SHA256[mode]),
             )
             if mode != "debug":
-                link(other_gen or path(gen_snapshots[mode].format(arch)), out + "universal/gen_snapshot")
+                link(other_gen or path(gen_snapshots[mode].format(arch)), out + gen_snapshot_dir + "/gen_snapshot")
 
 fake_checkout = repository_rule(
     _fake_checkout_impl,

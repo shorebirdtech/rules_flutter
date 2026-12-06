@@ -198,7 +198,7 @@ const _downloads = {
   'dart_source_packages',
   'flutter_archive_repo',
   'flutter_linux_runtime_repo',
-  'flutter_source_files',
+  'flutter_source_packages',
   'flutter_stock_engine_repo',
   'pub_archive_files',
 };
@@ -418,7 +418,7 @@ void main() {
       await kernelDefines('local'),
       allOf(
         contains(await _standInRevisionDefine()),
-        contains('FLUTTER_ENGINE_REVISION=371f77202a'),
+        contains('FLUTTER_ENGINE_REVISION=4d35714800'),
       ),
     );
   });
@@ -500,6 +500,134 @@ void main() {
       '--test_output=errors',
     ]);
     expect(test.exitCode, 0, reason: '${test.stdout}${test.stderr}');
+  });
+
+  test('a web test analyses on every SDK, serving only the checkout\'s own '
+      'fallback fonts on a checkout', () async {
+    // The checkout and an engine with no release's table alike: neither fails
+    // analysis, and the generated bootstrap tells the engine where the fonts
+    // are.
+    for (final sdk in ['engine_only', 'local']) {
+      final analyses = await _bazel([
+        'cquery',
+        '//:web_render_test',
+        '$_sdkFlag$sdk',
+      ]);
+      expect(analyses.exitCode, 0, reason: '$sdk: ${analyses.stderr}');
+    }
+    final built = await _bazel([
+      'build',
+      '//:web_render_test',
+      '${_sdkFlag}local',
+    ]);
+    expect(built.exitCode, 0, reason: '${built.stdout}${built.stderr}');
+    final files = await _bazel([
+      'cquery',
+      '//:__web_render_test_app',
+      '${_sdkFlag}local',
+      '--output=files',
+    ]);
+    expect(files.exitCode, 0, reason: '${files.stderr}');
+    final bundle = (files.stdout as String)
+        .split('\n')
+        .firstWhere((l) => l.endsWith('_web') && l.contains('-dbg/'));
+    expect(
+      File(
+        p.join(_app.root, bundle, 'flutter_bootstrap.js'),
+      ).readAsStringSync(),
+      contains('fontFallbackBaseUrl: "fallback_fonts/"'),
+    );
+    // The checkout's own font is among the test's runfiles, which its server
+    // serves, and it is the only one: the release's 727 are not.
+    final runfiles = Directory(
+      p.join(_app.root, 'bazel-bin', 'web_render_test.runfiles'),
+    );
+    final fonts = [
+      for (final entity in runfiles.listSync(
+        recursive: true,
+        followLinks: false,
+      ))
+        if (entity.path.contains('/fallback_fonts/') &&
+            entity.path.endsWith('.woff2'))
+          entity.path.split('/fallback_fonts/').last,
+    ];
+    expect(fonts, ['notosans/v42/stand_in.woff2']);
+  });
+
+  test('a web test on a checkout without fallback fonts fails analysis, '
+      'naming the directory and `gclient sync`', () async {
+    // An unbuilt checkout has no engine/src/flutter/third_party.
+    final checkout = await _unbuiltCheckout();
+    final analyses = await _bazel([
+      'build',
+      '@rules_flutter//flutter/integration_test:web_fonts',
+      '${_sdkFlag}env_checkout',
+      '--repo_env=FLUTTER_CHECKOUT=$checkout',
+      '--repo_env=FLUTTER_ENGINE=$checkout/engine/src',
+    ]);
+    expect(analyses.exitCode, isNot(0));
+    expect(
+      '${analyses.stderr}',
+      allOf(
+        contains('google_fonts_for_unit_tests'),
+        contains('gclient sync'),
+        contains('use_local_fonts = False'),
+      ),
+    );
+  });
+
+  test('a web test on a checkout whose fallback fonts lack one its engine '
+      'names fails analysis, naming the font and `gclient sync`', () async {
+    // A sync that did not finish: the directory is there, with one of the
+    // two fonts the engine's table names.
+    final checkout = await _unbuiltCheckout();
+    final engine = p.join(checkout, 'engine', 'src', 'flutter');
+    File(
+        p.join(
+          engine,
+          'third_party',
+          'google_fonts_for_unit_tests',
+          'notosans',
+          'v42',
+          'synced.woff2',
+        ),
+      )
+      ..createSync(recursive: true)
+      ..writeAsStringSync('A stand-in for a Noto font.\n');
+    File(
+        p.join(
+          engine,
+          'lib',
+          'web_ui',
+          'lib',
+          'src',
+          'engine',
+          'font_fallback_data.dart',
+        ),
+      )
+      ..createSync(recursive: true)
+      ..writeAsStringSync(
+        "final fallbackFonts = [NotoFont('Noto Sans', "
+        "'notosans/v42/synced.woff2'), NotoFont('Noto Sans Symbols', "
+        "'notosanssymbols/v40/unsynced.woff2')];\n",
+      );
+    final analyses = await _bazel([
+      'build',
+      '@rules_flutter//flutter/integration_test:web_fonts',
+      '${_sdkFlag}env_checkout',
+      '--repo_env=FLUTTER_CHECKOUT=$checkout',
+      '--repo_env=FLUTTER_ENGINE=$checkout/engine/src',
+    ]);
+    expect(analyses.exitCode, isNot(0));
+    expect(
+      '${analyses.stderr}',
+      allOf(
+        contains('lacks 1 of the 2 fonts'),
+        contains('notosanssymbols/v40/unsynced.woff2'),
+        contains('gclient sync'),
+        contains('use_local_fonts = False'),
+      ),
+    );
   });
 
   test('a flutter_test runs under the checkout\'s SDK', () async {
@@ -963,7 +1091,7 @@ void main() {
     () async {
       final record = (await _record('engine_only', const []))!;
       expect(record['sdk'], 'engine_only');
-      expect(record['framework'], {'origin': 'release', 'version': '3.50.0'});
+      expect(record['framework'], {'origin': 'release', 'version': '3.50.1'});
       expect(record['snapshot_hash'], _snapshotHash);
       expect(_outDirs(record), contains('host_release_arm64'));
       expect(
@@ -992,8 +1120,8 @@ void main() {
     expect(
       jsonDecode(manifest.readAsStringSync()),
       allOf(
-        containsPair('flutterVersion', '3.50.0'),
-        containsPair('frameworkVersion', '3.50.0'),
+        containsPair('flutterVersion', '3.50.1'),
+        containsPair('frameworkVersion', '3.50.1'),
       ),
     );
     final root = manifest.parent.parent.parent.path;

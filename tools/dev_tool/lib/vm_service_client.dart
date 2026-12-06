@@ -1710,6 +1710,20 @@ class VmServiceClient {
     }
   }
 
+  /// Let isolates the app starts from now on run, rather than hold at the
+  /// start as the root isolate does under `--start-paused`.
+  ///
+  /// The launch switch becomes the VM's `pause_isolates_on_start`, which holds
+  /// every isolate, not only the root: resuming the root from a debugger then
+  /// leaves each `Isolate.run` or `Isolate.spawn` the app makes at
+  /// `PauseStart`, and an app that awaits one hangs with nothing saying why.
+  /// Called once the root is seen holding, so the flag has done its one job.
+  /// A debugger that wants later isolates held sets the flag again itself, as
+  /// the Dart debug adapter does when it attaches.
+  Future<void> releaseIsolatesStartedLater() => _callService(
+    (s) => s.setFlag('pause_isolates_on_start', 'false'),
+  );
+
   /// Wait until the Flutter framework has rendered its first frame.
   ///
   /// Returns whether it did, within [timeout]. The answer doubles as "is this
@@ -2262,12 +2276,12 @@ class VmServiceClient {
   /// process alive after the run has ended.
   ///
   /// With [leaveDevFS] the app is not asked to delete its devFS. The caller is
-  /// about to stop the app and has this machine's filesystem in common with it,
-  /// so the directory is [removeAbandonedDevFS]'s to delete once the process
-  /// has exited. Asking the running app does not work on Windows: the engine
-  /// keeps files of the devFS open (its asset bundle is read from there), and
-  /// Windows refuses to delete an open file — `Access is denied` — which left
-  /// the directory behind, since nothing removes it when the app exits.
+  /// about to stop the app, and the directory is [removeAbandonedDevFS]'s to
+  /// delete once the process has exited (see `Device.deletesDevFSAfterExit`).
+  /// Asking the running app does not work on Windows: the engine keeps files
+  /// of the devFS open (its asset bundle is read from there), and Windows
+  /// refuses to delete an open file — `Access is denied` — which left the
+  /// directory behind, since nothing removes it when the app exits.
   Future<void> disconnect({bool leaveDevFS = false}) async {
     _hungUp = true;
     _connectAttempt++;

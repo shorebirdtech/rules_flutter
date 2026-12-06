@@ -1,5 +1,5 @@
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
-load("@bazel_skylib//rules:common_settings.bzl", "bool_setting", "string_list_flag")
+load("@bazel_skylib//rules:common_settings.bzl", "string_list_flag")
 load("@rules_java//java:java_library.bzl", "java_library")
 load("//flutter:engine.bzl", "flutter_missing_slice")
 load("//tools/bzl_deps_guard:inputs.bzl", "bzl_library_inputs")
@@ -17,26 +17,6 @@ flutter_missing_slice(
               "rules_flutter supports Apple Silicon hosts only.",
     # Analysed only through toolchain resolution: built on its own, it fails.
     tags = ["manual"],
-    visibility = ["//visibility:public"],
-)
-
-# A setting no command line can set, for the two below: what the generated
-# registry (toolchains_repo.bzl) selects between to turn a toolchain's
-# `target_settings` on or off.
-bool_setting(
-    name = "never_set",
-    build_setting_default = False,
-)
-
-config_setting(
-    name = "always",
-    flag_values = {":never_set": "False"},
-    visibility = ["//visibility:public"],
-)
-
-config_setting(
-    name = "never",
-    flag_values = {":never_set": "True"},
     visibility = ["//visibility:public"],
 )
 
@@ -307,6 +287,10 @@ bzl_library(
     name = "toolchains_repo",
     srcs = ["toolchains_repo.bzl"],
     visibility = ["//flutter:__subpackages__"],
+    deps = [
+        ":engine_out_dirs",
+        ":flutter_web_sdk_repo",
+    ],
 )
 
 bzl_library(
@@ -396,23 +380,6 @@ bzl_library(
 )
 
 bzl_library(
-    name = "pub_cycles",
-    srcs = ["pub_cycles.bzl"],
-    visibility = ["//flutter:__subpackages__"],
-    deps = [
-        "@rules_dart//dart/ext:registry",
-        "@rules_dart//dart/pub:pub_graph",
-    ],
-)
-
-bzl_library(
-    name = "pub_resolve",
-    srcs = ["pub_resolve.bzl"],
-    visibility = ["//flutter:__subpackages__"],
-    deps = ["@rules_dart//dart/pub:pub_lock_package"],
-)
-
-bzl_library(
     name = "resolved_package",
     srcs = ["resolved_package.bzl"],
     visibility = ["//flutter:__subpackages__"],
@@ -443,7 +410,6 @@ bzl_library(
         ":failing_targets",
         ":flutter_pub_index",
         ":lock_entry_kind",
-        ":pub_cycles",
         "@rules_dart//dart/pub:pub_graph",
         "@rules_dart//dart/pub:pub_lock_package",
     ],
@@ -455,7 +421,6 @@ bzl_library(
     visibility = ["//flutter:__subpackages__"],
     deps = [
         ":failing_targets",
-        ":pub_resolve",
         "@rules_dart//dart/pub:pub_versions",
     ],
 )
@@ -478,8 +443,8 @@ bzl_library(
     visibility = ["//flutter:__subpackages__"],
     deps = [
         ":framework_source",
-        ":pinned",
         ":versions",
+        "@rules_dart//dart:digest",
     ],
 )
 
@@ -720,6 +685,7 @@ bzl_library(
         ":exec_groups",
         ":flutter_android_emulator",
         ":flutter_linux_runtime",
+        ":flutter_web_test_fonts",
         ":program_analysis",
         ":test_tags",
         "//flutter:providers",
@@ -973,6 +939,7 @@ bzl_library(
         ":exec_groups",
         ":flutter_web_branch",
         ":flutter_web_compile",
+        ":flutter_web_test_fonts",
         ":link_hooks",
         ":path_mapping",
         ":plugin_registrant",
@@ -983,6 +950,17 @@ bzl_library(
         ":web_service_worker",
         "//flutter:providers",
         "@bazel_skylib//rules:common_settings",
+        "@rules_dart//dart:utils",
+    ],
+)
+
+bzl_library(
+    name = "flutter_web_test_fonts",
+    srcs = ["flutter_web_test_fonts.bzl"],
+    visibility = ["//flutter:__subpackages__"],
+    deps = [
+        ":flutter_info",
+        ":flutter_web_test_fonts_repo",
         "@rules_dart//dart:utils",
     ],
 )
@@ -1173,9 +1151,9 @@ bzl_library(
         ":engine_helpers",
         ":engine_labels",
         ":out_dir_web",
-        ":pinned",
         ":toolchains_repo",
         ":versions",
+        "@rules_dart//dart:digest",
     ],
 )
 
@@ -1230,6 +1208,7 @@ bzl_library(
         "//flutter:providers",
         "@rules_apple//apple:providers",
         "@rules_cc//cc/common:cc_info",
+        "@rules_java//java/common",
         "@rules_swift//swift",
     ],
 )
@@ -1289,11 +1268,9 @@ bzl_library(
     srcs = ["flutter_framework_package.bzl"],
     visibility = ["//flutter:__subpackages__"],
     deps = [
-        ":artifact_urls",
         ":flutter_pub_index",
         ":framework_source",
         ":package_metadata_content",
-        ":pinned",
         "@rules_dart//dart/pub:pub_lock_package",
         "@rules_dart//dart/pub:pubspec",
     ],
@@ -1303,13 +1280,13 @@ bzl_library(
     name = "package_metadata_content",
     srcs = ["package_metadata_content.bzl"],
     visibility = ["//flutter:__subpackages__"],
-    deps = ["@rules_dart//dart/pub:pub_lock_package"],
 )
 
 bzl_library(
     name = "custom_sdks",
     srcs = ["custom_sdks.bzl"],
     visibility = ["//flutter:__subpackages__"],
+    deps = ["@rules_dart//dart:custom_sdks"],
 )
 
 bzl_library(
@@ -1319,10 +1296,23 @@ bzl_library(
 )
 
 bzl_library(
+    name = "font_fallback_table",
+    srcs = ["font_fallback_table.bzl"],
+    visibility = ["//flutter:__subpackages__"],
+)
+
+bzl_library(
+    name = "flutter_web_test_fonts_repo",
+    srcs = ["flutter_web_test_fonts_repo.bzl"],
+    visibility = ["//flutter:__subpackages__"],
+    deps = ["@rules_dart//dart:digest"],
+)
+
+bzl_library(
     name = "archive_repo",
     srcs = ["archive_repo.bzl"],
     visibility = ["//flutter:__subpackages__"],
-    deps = [":pinned"],
+    deps = ["@rules_dart//dart:digest"],
 )
 
 bzl_library(
@@ -1339,24 +1329,10 @@ bzl_library(
 )
 
 bzl_library(
-    name = "pinned",
-    srcs = ["pinned.bzl"],
-    visibility = ["//flutter:__subpackages__"],
-)
-
-bzl_library(
     name = "flutter_unsupported_package",
     srcs = ["flutter_unsupported_package.bzl"],
     visibility = ["//flutter:__subpackages__"],
     deps = [":failing_targets"],
-)
-
-# Every .bzl in this package, for //tools/download_guard, which reads them for
-# download calls that could fetch unverified bytes.
-filegroup(
-    name = "bzl_sources",
-    srcs = glob(["*.bzl"]),
-    visibility = ["//tools/download_guard:__pkg__"],
 )
 
 bzl_library(
@@ -1366,12 +1342,12 @@ bzl_library(
 )
 
 bzl_library(
-    name = "flutter_source_files",
-    srcs = ["flutter_source_files.bzl"],
+    name = "flutter_source_packages",
+    srcs = ["flutter_source_packages.bzl"],
     visibility = ["//flutter:__subpackages__"],
     deps = [
         ":artifact_urls",
-        ":pinned",
+        "@rules_dart//dart:digest",
         "@rules_dart//dart/pub:pub_files_root",
     ],
 )
@@ -1394,16 +1370,15 @@ bzl_library(
         ":flutter_pub_package",
         ":flutter_resolved_package",
         ":flutter_sdks_repo",
-        ":flutter_source_files",
+        ":flutter_source_packages",
         ":flutter_unsupported_package",
+        ":framework_source",
         ":lock_entry_kind",
-        ":pub_cycles",
-        ":pub_reconcile",
-        ":pub_resolve",
         ":pub_settings",
         ":swift_packages",
         ":versions",
         "@rules_dart//dart/ext:registry",
+        "@rules_dart//dart/pub:pub_cycle_plan",
         "@rules_dart//dart/pub:pub_lock_package",
         "@rules_dart//dart/pub:pub_versions",
         "@rules_dart//dart/pub:yaml_parser",
@@ -1464,7 +1439,10 @@ bzl_library(
     name = "android_plugin_jvm_target",
     srcs = ["android_plugin_jvm_target.bzl"],
     visibility = ["//flutter:__subpackages__"],
-    deps = [":gradle_script"],
+    deps = [
+        ":gradle_script",
+        ":unbuilt_native_code",
+    ],
 )
 
 bzl_library(
@@ -1502,7 +1480,6 @@ bzl_library(
     deps = [
         ":apple_plugin_repo",
         ":flutter_face_repo",
-        ":flutter_pub_index",
     ],
 )
 
@@ -1818,7 +1795,7 @@ bzl_library(
         ":flutter_pub_index",
         ":framework_source",
         ":package_metadata_content",
-        ":pinned",
+        "@rules_dart//dart:digest",
     ],
 )
 
@@ -1856,7 +1833,7 @@ bzl_library(
     name = "flutter_linux_runtime_repo",
     srcs = ["flutter_linux_runtime_repo.bzl"],
     visibility = ["//flutter:__subpackages__"],
-    deps = [":pinned"],
+    deps = ["@rules_dart//dart:digest"],
 )
 
 bzl_library(
@@ -1940,7 +1917,6 @@ bzl_library(
         ":flutter_pubspec",
         ":framework_source",
         ":gradle_script",
-        ":package_metadata_content",
         ":swiftpm_manifest",
         ":unbuilt_native_code",
         "@rules_dart//dart/pub:pub_graph",
@@ -2040,6 +2016,7 @@ bzl_library(
         ":engine_out_dirs",
         ":failing_targets",
         ":flutter_sky_engine_repo",
+        ":font_fallback_table",
         ":out_dir_desktop",
         ":out_dir_mobile",
         ":out_dir_web",
@@ -2127,17 +2104,6 @@ bzl_library(
 )
 
 bzl_library(
-    name = "pub_reconcile",
-    srcs = ["pub_reconcile.bzl"],
-    visibility = ["//flutter:__subpackages__"],
-    deps = [
-        ":lock_entry_kind",
-        "@rules_dart//dart/pub:pub_lock_package",
-        "@rules_dart//dart/pub:pub_versions",
-    ],
-)
-
-bzl_library(
     name = "pub_settings",
     srcs = ["pub_settings.bzl"],
     visibility = ["//flutter:__subpackages__"],
@@ -2194,6 +2160,7 @@ bzl_library(
     name = "swiftpm_manifest",
     srcs = ["swiftpm_manifest.bzl"],
     visibility = ["//flutter:__subpackages__"],
+    deps = [":unbuilt_native_code"],
 )
 
 bzl_library(
@@ -2305,7 +2272,7 @@ bzl_library(
         ":flutter_pub_library_repo",
         ":flutter_pub_package",
         ":flutter_sky_engine_repo",
-        ":flutter_source_files",
+        ":flutter_source_packages",
         ":flutter_swift_packages_report",
         ":flutter_test",
         ":flutter_web_sdk_repo",

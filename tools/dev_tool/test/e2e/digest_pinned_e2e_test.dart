@@ -152,18 +152,21 @@ void main() {
         }),
         ProbeRepo('web_sdk_ok', 'flutter_web_sdk_repo', {
           'engine_revision': str(revision),
-          'host': str('linux-x64'),
           'sha256': str(digest),
           'dart_sdk_sha256s': strDict({
             for (final host in hostPlatforms) host: dartSdkDigest,
           }),
         }),
         ...pub('pub_ok', pubDigest),
+        flutterSourcePackages(
+          'flutter_source_ok',
+          sha256: sha256Hex(flutterSource),
+          packages: ['integration_test'],
+        ),
         ...sdkSourcePackage(
           'sdk_source_ok',
           package: 'integration_test',
-          sha256: sha256Hex(flutterSource),
-          packages: ['integration_test'],
+          source: 'flutter_source_ok',
         ),
         // A digest that is a SHA-256 but not these bytes'.
         ProbeRepo('sky_wrong', 'flutter_sky_engine_repo', {

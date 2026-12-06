@@ -109,13 +109,21 @@ class _Release {
 
   String get repo => '${_hub}__flutter_$version'.replaceAll('.', '_');
 
-  /// The declaration of the repository, in the probe's module extension.
+  /// The declaration of the repository and of the release's source packages
+  /// it links from, in the probe's module extension.
   String get declaration =>
       """
+    flutter_source_packages(
+        name = ${str('${repo}_source')},
+        flutter_version = ${str(version)},
+        sha256 = ${str(sha256Hex(tarball))},
+        packages = ['flutter'],
+    )
     flutter_framework_package(
         name = ${str(repo)},
         flutter_version = ${str(version)},
-        sha256 = ${str(sha256Hex(tarball))},${prefix == null ? '' : '\n        prefix = ${str(prefix!)},'}
+        source = ${str('@${repo}_source//packages/flutter:BUILD.bazel')},${prefix == null ? '' : '\n        prefix = ${str(prefix!)},'}
+        index = ${str('@${prefix ?? 'flutter_pub'}_index//:index.json')},
     )
 """;
 }
@@ -156,11 +164,11 @@ void main() {
         for (final r in releases.values) '${r.version}.tar.gz': r.tarball,
       },
       repos: [],
-      // The framework's repository reads the hub's index by the canonical
-      // name of a sibling of the same extension.
+      // The framework's repository reads the index of its prefix, a
+      // repository of the same extension, by the label it is given.
       extension:
           """
-load("@rules_flutter//flutter/private:generated_repos.bzl", "flutter_framework_package", "flutter_pub_index")
+load("@rules_flutter//flutter/private:generated_repos.bzl", "flutter_framework_package", "flutter_pub_index", "flutter_source_packages")
 
 def _impl(_):
     flutter_pub_index(
