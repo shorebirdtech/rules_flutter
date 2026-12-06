@@ -56,11 +56,11 @@ rewrite would quietly drift.
    another dead-code cut, not a toolchain workaround — see the seventh patch.
 """
 
+load("@rules_dart//dart:digest.bzl", "pinned_sha256")
 load("//flutter/private:artifact_urls.bzl", "flutter_source_tarball_url")
 load("//flutter/private:flutter_pub_index.bzl", "library_label", "read_index")
 load("//flutter/private:framework_source.bzl", "framework_root", "read_framework", "unusable_message", "write_failing_stub")
 load("//flutter/private:package_metadata_content.bzl", "METADATA_TARGET_NAME")
-load("//flutter/private:pinned.bzl", "pinned")
 
 visibility("//flutter/...")
 
@@ -122,7 +122,7 @@ def _flutter_gen_l10n_repo_impl(repository_ctx):
     else:
         repository_ctx.download_and_extract(
             url = flutter_source_tarball_url(version),
-            sha256 = pinned(version + ".tar.gz", repository_ctx.attr.sha256),
+            sha256 = pinned_sha256(version + ".tar.gz", repository_ctx.attr.sha256),
             stripPrefix = "flutter-{version}/packages/flutter_tools".format(version = version),
         )
 
@@ -133,6 +133,12 @@ def _flutter_gen_l10n_repo_impl(repository_ctx):
         repository_ctx.patch(repository_ctx.path(patch), strip = 1)
 
     srcs = "\n".join(['        "%s",' % s for s in _SUBSET_SRCS])
+    if not repository_ctx.attr.index:
+        fail((
+            "Flutter's localization generator (`@flutter_gen_l10n`) builds with the packages " +
+            "a pubspec.lock resolves ({}), and no module declares one: add " +
+            "`flutter_pub.from_lock(...)` to your MODULE.bazel."
+        ).format(", ".join(["`{}`".format(d) for d in _SUBSET_DEPS])))
     index = read_index(repository_ctx)
     deps = "\n".join([
         '        "%s",' % library_label(index, d)
@@ -173,6 +179,9 @@ flutter_gen_l10n_repo = repository_rule(
         "framework_json": attr.label(
             doc = "The `flutter_framework.json` of a framework source whose flutter_tools the generator is taken from.",
             allow_single_file = True,
+        ),
+        "index": attr.label(
+            doc = "The index of the locks the library's dependencies are planned against (`index_label`).",
         ),
         "sha256": attr.string(
             doc = "Checksum of the Flutter source tarball — an unpinned " +

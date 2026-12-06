@@ -7,20 +7,26 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'dev_tool_e2e_harness.dart';
 import 'digest_probe.dart';
+import 'pub_inputs_fixture.dart';
 
 /// A Flutter SDK package of the lock is fetched from the pinned Flutter source.
 ///
-/// **The property:** `flutter_pub_package` over `flutter_source_files` builds a
-/// package out of `packages/<name>` of the Flutter source tarball, and
-/// the package's files are at the repository's root as a hosted package's are.
-/// Only that package is extracted: nothing else of `packages/` is in the
-/// repository. A files repository of an `sdk: flutter` package the release's
-/// source does not have (one not in `packages`, the list versions.bzl records
-/// per release) fails the fetch, naming the package, the Flutter version and
-/// the command that re-resolves the lock, instead of Bazel's message about
-/// archive prefixes. The pub extension declares none for such a package: its
-/// target fails with that message when a build of that release uses it.
+/// **The property:** `flutter_pub_package` over `packages/<name>` of
+/// `flutter_source_packages` builds a package out of that directory of the
+/// Flutter source tarball, and the package's files are at the repository's
+/// root as a hosted package's are. Only that package is linked in: nothing
+/// else of `packages/` is in the repository. Every SDK package of a release
+/// links from the one extraction of its source: the tarball holds the whole
+/// monorepo, so extracting it for each package would read all of it each
+/// time. For an `sdk: flutter` package the release's source does not have
+/// (one not in the `packages` list versions.bzl records per release), the pub
+/// extension declares no files: its target fails, naming the package, the
+/// Flutter version and the command that re-resolves the lock, when a build of
+/// that release uses it (`missing_sdk_package_message`, which
+/// framework_source_test checks; here only that a package so declared fetches
+/// and fails its target with the message it is given).
 ///
 /// What a release's SDK package needs of the locked packages is checked when
 /// it is fetched: a version the build uses that the package's pubspec does not
@@ -52,6 +58,7 @@ void main() {
     '$root/flutter_test/lib/flutter_test.dart': 'const z = 1;\n',
   });
   final digest = sha256Hex(tarball);
+  const source = 'sdk_source';
 
   List<ProbeRepo> sdkPackage(
     String repo,
@@ -60,8 +67,7 @@ void main() {
   }) => sdkSourcePackage(
     repo,
     package: package,
-    sha256: digest,
-    packages: ['flutter_driver', 'flutter_test', 'integration_test'],
+    source: source,
     attrs: attrs,
   );
 
@@ -84,7 +90,11 @@ void main() {
     ...sdkPackage(
       '${prefix}_flutter_test',
       'flutter_test',
-      attrs: {'sdks': '[${str('beta')}]', 'prefix': str(prefix)},
+      attrs: {
+        'sdks': '[${str('beta')}]',
+        'prefix': str(prefix),
+        'index': str('@${prefix}_index//:index.json'),
+      },
     ),
   ];
 
@@ -92,9 +102,13 @@ void main() {
     fetcher = await probe(
       archives: {'$fakeFlutterVersion.tar.gz': tarball},
       repos: [
+        flutterSourcePackages(
+          source,
+          sha256: digest,
+          packages: ['flutter_driver', 'flutter_test', 'integration_test'],
+        ),
         ...sdkPackage('sdk_integration_test', 'integration_test'),
         ...sdkPackage('sdk_flutter_driver', 'flutter_driver'),
-        ...sdkPackage('sdk_absent', 'package_the_release_lacks'),
         ...plannedFlutterTest('pinned', '0.7.14', '@@//app:pubspec.lock'),
         ...plannedFlutterTest('raised', '0.7.15', '@@//tools:pubspec.lock'),
         // As the extension would declare a Flutter SDK package under an SDK
@@ -163,21 +177,37 @@ void main() {
   }
 
   test(
-    'a package the release lacks fails the fetch, saying how to fix it',
+    'the packages of a release link from one extraction of its source',
     () async {
-      final result = await fetcher.fetch('sdk_absent');
-      expect(result.succeeded, isFalse, reason: 'fetched a package not there');
-      expect(result.output, contains('package_the_release_lacks'));
-      expect(result.output, contains('Flutter $fakeFlutterVersion'));
+      // Where each package's pubspec really is, through the links of its
+      // source repository.
+      final extracted = <String>{};
+      for (final (repo, package) in [
+        ('sdk_integration_test', 'integration_test'),
+        ('sdk_flutter_driver', 'flutter_driver'),
+      ]) {
+        final fetched = await fetcher.fetch(repo);
+        expect(fetched.succeeded, isTrue, reason: '$fetched');
+        final location = await fetcher.bazel([
+          'query',
+          '--output=location',
+          '@$repo//:$package',
+        ]);
+        expect(location.succeeded, isTrue, reason: '$location');
+        final root = RegExp(
+          r'^(/\S+)/BUILD\.bazel:',
+          multiLine: true,
+        ).firstMatch(location.output)![1]!;
+        final pubspec = File(
+          p.join(root, 'pubspec.yaml'),
+        ).resolveSymbolicLinksSync();
+        expect(p.basename(p.dirname(pubspec)), package, reason: pubspec);
+        extracted.add(p.dirname(p.dirname(pubspec)));
+      }
       expect(
-        result.output,
-        contains('packages/package_the_release_lacks'),
-        reason: '$result',
-      );
-      expect(
-        result.output,
-        contains('bazel run @rules_flutter//flutter/pub -- get'),
-        reason: 'the failure does not say how to re-resolve the lock\n$result',
+        extracted,
+        hasLength(1),
+        reason: 'each package was extracted on its own: $extracted',
       );
     },
   );
@@ -280,4 +310,58 @@ void main() {
       );
     },
   );
+
+  group('a lock that names an SDK package the pinned release lacks', () {
+    // Through the real `flutter_pub` extension, in a generated workspace
+    // whose toolchain is the repository's pinned release. The extension
+    // declares the package's repository with no files and says why, so its
+    // target fails when it is built; a package the release has, in the same
+    // lock, builds.
+    const lacking = 'flutter_not_in_the_release';
+    late PubInputsWorkspace ws;
+
+    String sdkEntry(String name) =>
+        '''
+  $name:
+    dependency: "direct dev"
+    description: flutter
+    source: sdk
+    version: "0.0.0"
+''';
+
+    setUpAll(() async {
+      ws = await PubInputsFixture(
+        extraLockEntries: sdkEntry(lacking) + sdkEntry('flutter_web_plugins'),
+        spokes: [lacking, 'flutter_web_plugins'],
+      ).materialize();
+    });
+
+    test(
+      'its target fails, naming the package, the release and the command',
+      () async {
+        final result = await ws.analyzeSpoke(lacking);
+        expect(result.succeeded, isFalse, reason: 'built a package not there');
+        final release =
+            RegExp(
+              r'flutter_version\s*=\s*"([^"]+)"',
+            ).firstMatch(
+              File(p.join(repositoryRoot, 'MODULE.bazel')).readAsStringSync(),
+            )![1]!;
+        expect(
+          result.output,
+          allOf(
+            contains('`$lacking`'),
+            contains("Flutter $release's source has no packages/$lacking"),
+            contains('bazel run @rules_flutter//flutter/pub -- get'),
+          ),
+          reason: '$result',
+        );
+      },
+    );
+
+    test('a package the release has, in the same lock, builds', () async {
+      final result = await ws.analyzeSpoke('flutter_web_plugins');
+      expect(result.succeeded, isTrue, reason: '$result');
+    });
+  });
 }

@@ -35,14 +35,14 @@ load(":flutter_ios_engine_repo.bzl", _flutter_ios_engine_repo = "flutter_ios_eng
 load(":flutter_library.bzl", _aggregate_pub_contributions = "aggregate_pub_contributions", _flutter_framework_library = "flutter_framework_library")
 load(":flutter_linux_runtime.bzl", _flutter_linux_runtime = "flutter_linux_runtime")
 load(":flutter_linux_sysroot_repo.bzl", _flutter_linux_sysroot_repo = "flutter_linux_sysroot_repo")
-load(":flutter_plugin_platform.bzl", _flutter_plugin_platform = "flutter_plugin_platform")
+load(":flutter_plugin_platform.bzl", _flutter_annotated_plugin_platform = "flutter_annotated_plugin_platform", _flutter_plugin_platform = "flutter_plugin_platform")
 load(":flutter_profile_repo.bzl", _flutter_profile_repo = "flutter_profile_repo")
 load(":flutter_pub_index.bzl", _INDEX_REPO = "INDEX_REPO", _files_repo = "files_repo", _flutter_pub_index = "flutter_pub_index", _library_repo = "library_repo", _source_repo = "source_repo")
 load(":flutter_pub_library.bzl", _flutter_pub_library = "flutter_pub_library", _flutter_pub_member = "flutter_pub_member")
 load(":flutter_pub_library_repo.bzl", _flutter_pub_library_repo = "flutter_pub_library_repo")
 load(":flutter_pub_package.bzl", _flutter_pub_package = "flutter_pub_package")
 load(":flutter_sky_engine_repo.bzl", _flutter_sky_engine_repo = "flutter_sky_engine_repo")
-load(":flutter_source_files.bzl", _flutter_source_files = "flutter_source_files")
+load(":flutter_source_packages.bzl", _flutter_source_packages = "flutter_source_packages")
 load(":flutter_swift_packages_report.bzl", _flutter_swift_packages_report = "flutter_swift_packages_report")
 load(":flutter_test.bzl", _flutter_test = "flutter_test")
 load(":flutter_web_sdk_repo.bzl", _flutter_web_sdk_repo = "flutter_web_sdk_repo")
@@ -63,6 +63,7 @@ flutter_android_engine_jar = _flutter_android_engine_jar
 flutter_android_engine_repo = _flutter_android_engine_repo
 flutter_android_maven_requirements = _flutter_android_maven_requirements
 flutter_android_system_image = _flutter_android_system_image
+flutter_annotated_plugin_platform = _flutter_annotated_plugin_platform
 flutter_apple_kept_symbols = _flutter_apple_kept_symbols
 flutter_cross_compilation_repo = _flutter_cross_compilation_repo
 flutter_desktop_engine_repo = _flutter_desktop_engine_repo
@@ -83,7 +84,7 @@ flutter_pub_library_repo = _flutter_pub_library_repo
 flutter_pub_member = _flutter_pub_member
 flutter_pub_package = _flutter_pub_package
 flutter_sky_engine_repo = _flutter_sky_engine_repo
-flutter_source_files = _flutter_source_files
+flutter_source_packages = _flutter_source_packages
 flutter_swift_package_product = _flutter_swift_package_product
 flutter_swift_packages_report = _flutter_swift_packages_report
 flutter_swiftpm_app_libraries = _flutter_swiftpm_app_libraries

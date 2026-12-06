@@ -17,6 +17,89 @@ void main() {
     });
   });
 
+  group('coverageProblems', () {
+    E2eEntry entry(List<String> patterns) => E2eEntry(
+      'm',
+      patterns: patterns,
+      runs: {Os.linux: 'what Linux adds'},
+      skips: {Os.macos: 'x', Os.windows: 'x'},
+    );
+    Iterable<String> packages(String module) => ['', 'a', 'b'];
+
+    test('accepts a module whose patterns reach every package', () {
+      expect(
+        coverageProblems(
+          [
+            entry(['//:all', '//a/...']),
+            entry(['//b/c/...']),
+          ],
+          packages,
+          unrun: const {},
+        ),
+        isEmpty,
+      );
+    });
+
+    test('a module run with //... reaches everything', () {
+      expect(
+        coverageProblems(
+          [
+            entry(['//...']),
+          ],
+          packages,
+          unrun: const {},
+        ),
+        isEmpty,
+      );
+    });
+
+    test('names a package no entry runs, and the root package', () {
+      expect(
+        coverageProblems(
+          [
+            entry(['//a/...']),
+          ],
+          packages,
+          unrun: const {},
+        ),
+        [
+          contains('e2e/m/b is run by no entry'),
+          contains('the root package of e2e/m is run by no entry'),
+        ],
+      );
+    });
+
+    test('accepts a package unrunPackages accounts for', () {
+      expect(
+        coverageProblems(
+          [
+            entry(['//:all', '//a/...']),
+          ],
+          packages,
+          unrun: const {
+            'm': {'b': 'patch files'},
+          },
+        ),
+        isEmpty,
+      );
+    });
+
+    test('names a package unrunPackages accounts for that an entry runs', () {
+      expect(
+        coverageProblems(
+          [
+            entry(['//:all', '//a/...', '//b/...']),
+          ],
+          packages,
+          unrun: const {
+            'm': {'b': 'patch files'},
+          },
+        ),
+        [contains('e2e/m/b is in unrunPackages, but an entry runs it')],
+      );
+    });
+  });
+
   group('archiveProblems', () {
     const attributes = '/e2e/a/ export-ignore\n/e2e/x.json export-ignore\n';
 
@@ -133,6 +216,34 @@ void main() {
       );
     });
 
+    test('requires a Windows job with symlinks to be a Windows job', () {
+      expect(
+        matrixProblems([
+          const E2eEntry(
+            'a',
+            runs: {Os.linux: 'why'},
+            skips: {Os.macos: 'x', Os.windows: 'x'},
+            symlinks: 'links',
+          ),
+        ], found),
+        [contains('Windows job with symlinks but does not run on windows')],
+      );
+    });
+
+    test('requires a purpose for a Windows job with symlinks', () {
+      expect(
+        matrixProblems([
+          const E2eEntry(
+            'a',
+            runs: {Os.windows: 'why'},
+            skips: {Os.macos: 'x', Os.linux: 'x'},
+            symlinks: ' ',
+          ),
+        ], found),
+        [contains('runs on windows with symlinks without saying')],
+      );
+    });
+
     test('rejects an entry listed twice', () {
       expect(matrixProblems([ok, ok], found), [contains('listed twice')]);
     });
@@ -170,12 +281,14 @@ void main() {
           {
             'workspace': 'x',
             'os': 'macos-latest',
+            'startup': '',
             'flags': '',
             'targets': '//...',
           },
           {
             'workspace': 'x',
             'os': 'windows-latest',
+            'startup': '',
             'flags': '',
             'targets': '//...',
           },
@@ -198,14 +311,56 @@ void main() {
           {
             'workspace': 'x',
             'os': 'macos-latest',
+            'startup': '',
             'flags': '',
             'targets': '//a/... //b/...',
           },
           {
             'workspace': 'x',
             'os': 'ubuntu-latest',
+            'startup': '',
             'flags': '--build_tests_only --test_tag_filters=linux_host',
             'targets': '//a/... //b/...',
+          },
+        ],
+      );
+    });
+
+    test('adds a Windows job with symlinks after the entry\'s own jobs', () {
+      expect(
+        matrixInclude([
+          const E2eEntry(
+            'x',
+            patterns: ['//a/...'],
+            runs: {Os.linux: 'a', Os.windows: 'b'},
+            skips: {Os.macos: 'why'},
+            testsTagged: {Os.windows: 'windows_host'},
+            symlinks: 'links',
+          ),
+        ]),
+        [
+          {
+            'workspace': 'x',
+            'os': 'ubuntu-latest',
+            'startup': '',
+            'flags': '',
+            'targets': '//a/...',
+          },
+          {
+            'workspace': 'x',
+            'os': 'windows-latest',
+            'startup': '',
+            'flags': '--build_tests_only --test_tag_filters=windows_host',
+            'targets': '//a/...',
+          },
+          {
+            'workspace': 'x',
+            'os': 'windows-latest',
+            'startup': '--windows_enable_symlinks',
+            'flags':
+                '--build_tests_only --test_tag_filters=windows_host '
+                '--enable_runfiles',
+            'targets': '//a/...',
           },
         ],
       );
@@ -389,7 +544,7 @@ void main() {
     test('is run by the committed workspaces that have gradle hosts', () {
       expect(
         deepInclude(e2eEntries).map((e) => e['workspace']),
-        ['plugin_example', 'custom_engine'],
+        ['packages', 'custom_engine'],
       );
     });
   });

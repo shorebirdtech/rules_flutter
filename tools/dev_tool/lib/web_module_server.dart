@@ -61,6 +61,8 @@ String contentTypeFor(String path) {
     'png' => 'image/png',
     'ico' => 'image/x-icon',
     'otf' => 'font/otf',
+    'ttf' => 'font/ttf',
+    'woff2' => 'font/woff2',
     'txt' => 'text/plain',
     'map' || 'metadata' => 'application/json',
     _ => 'application/octet-stream',
@@ -569,7 +571,37 @@ class StaticWebServer {
   /// The page's base path, read by [start]. See [basePathOf].
   String _basePath = '';
 
-  StaticWebServer({required this.rootPath, required this.options});
+  /// Directories served beside the bundle, each under a URL path of the page's
+  /// base: `{'fallback_fonts': '/runfiles/…/fallback_fonts'}` answers
+  /// `<base>/fallback_fonts/notosans/v42/x.woff2` with that file of the
+  /// directory. The bundle's own file of the same path is shadowed, and where
+  /// one mount's path lies inside another's the longer wins.
+  ///
+  /// For files the page needs and the bundle is not the place for, such as the
+  /// 36 MB of fonts a web integration test serves in place of Google's font
+  /// CDN: the test's runfiles hold them, and copying them into every bundle
+  /// would make a copy for each test.
+  final Map<String, String> mounts;
+
+  /// The requests for a file of a mount that the mount does not have, as the
+  /// URL paths under the page's base, in the order they came, each once.
+  ///
+  /// The page's engine takes a 404 from a mount for a font it can do without
+  /// (it logs it and draws boxes), so a run that must not go without reads
+  /// this after the page is done and fails.
+  List<String> get unservedMountRequests => List.unmodifiable(_unserved);
+  final List<String> _unserved = [];
+
+  /// [mounts], the longest path first.
+  late final List<MapEntry<String, String>> _mountsLongestFirst =
+      mounts.entries.toList()
+        ..sort((a, b) => b.key.length.compareTo(a.key.length));
+
+  StaticWebServer({
+    required this.rootPath,
+    required this.options,
+    this.mounts = const {},
+  });
 
   /// The underlying HTTP server, once started.
   ///
@@ -597,6 +629,19 @@ class StaticWebServer {
   shelf.Response _handle(shelf.Request request) {
     final path = pathUnderBase(request.url.path, _basePath);
     if (path == null) return _outsideBasePath(request.url.path, _basePath);
+    for (final MapEntry(key: mount, value: directory) in _mountsLongestFirst) {
+      if (path.startsWith('$mount/')) {
+        final response = serveFileWithin(
+          directory,
+          path.substring(mount.length + 1),
+        );
+        if (response.statusCode == HttpStatus.notFound &&
+            !_unserved.contains(path)) {
+          _unserved.add(path);
+        }
+        return response;
+      }
+    }
     return serveFileWithin(rootPath, path.isEmpty ? 'index.html' : path);
   }
 }
@@ -717,6 +762,15 @@ class WebModuleServer implements AssetReader {
 
   /// DWDS instance for VM service protocol bridge.
   Dwds? _dwds;
+
+  /// Set by the first [stop], and what every later one returns.
+  ///
+  /// One-way: a stopped server refuses to bind or start DWDS again. The run
+  /// stops it from two places (the browser session's stop and the run's
+  /// teardown), and setup can still be going when the second of them lands, so
+  /// a server that could be started again after either would hold a socket
+  /// nothing is left to release.
+  Future<void>? _stopped;
 
   WebModuleServer({
     required this.webToolchain,
@@ -1209,6 +1263,7 @@ class WebModuleServer implements AssetReader {
     Uri? serverUri,
     ExpressionCompiler? expressionCompiler,
   }) async {
+    _refuseOnceStopped('start the web debugger');
     // Build the package URI mapper for DWDS module resolution.
     final configPath = packageConfigPath;
     if (configPath == null) {
@@ -1248,7 +1303,7 @@ class WebModuleServer implements AssetReader {
             ),
     );
 
-    _dwds = await Dwds.start(
+    final dwds = await Dwds.start(
       assetReader: this,
       buildResults: const Stream.empty(),
       chromeConnection: chromeConnection,
@@ -1296,6 +1351,12 @@ class WebModuleServer implements AssetReader {
         appMetadata: AppMetadata(hostname: options.displayHost),
       ),
     );
+    // Stopped while DWDS was starting: nothing else will stop this one.
+    if (_stopped != null) {
+      await dwds.stop();
+      _refuseOnceStopped('start the web debugger');
+    }
+    _dwds = dwds;
 
     // Swap the active handler to include DWDS middleware.
     // Match Flutter's web_asset_server.dart:387-393 composition:
@@ -1334,23 +1395,49 @@ class WebModuleServer implements AssetReader {
     if (!File(_flutterJsPath).existsSync()) {
       throw DevToolException(_noFlutterJs('$_flutterJsPath does not exist'));
     }
+    _refuseOnceStopped('serve');
     _basePath = basePathOf(buildOutputDir);
 
     // Use an indirection so we can swap the handler after DWDS init.
-    _server = await bindWebServer(
+    final server = await bindWebServer(
       options,
       (request) => _activeHandler(request),
       bundleDir: buildOutputDir,
     );
+    // Stopped while the bind was in flight: the stop found no server to close.
+    if (_stopped != null) {
+      await server.close();
+      _refuseOnceStopped('serve');
+    }
+    _server = server;
     return uri!;
   }
 
-  /// Stop the HTTP server and DWDS.
-  Future<void> stop() async {
-    await _dwds?.stop();
-    _dwds = null;
-    await _server?.close();
+  /// Stop the HTTP server and DWDS, for good. Idempotent: every call after
+  /// the first returns the first one's future.
+  ///
+  /// The listening socket goes first. A listening socket keeps the process
+  /// alive, and `Dwds.stop()` waits on peers this process does not control (a
+  /// DDS shutdown, a VM-service client's dispose), so a run that gives up
+  /// waiting on DWDS must not be left holding the port as well.
+  Future<void> stop() => _stopped ??= _stop();
+
+  Future<void> _stop() async {
+    final server = _server;
     _server = null;
+    final dwds = _dwds;
+    _dwds = null;
+    await server?.close();
+    await dwds?.stop();
+  }
+
+  void _refuseOnceStopped(String what) {
+    if (_stopped != null) {
+      throw StateError(
+        'The web module server has been stopped, so it cannot $what again: '
+        'the run is ending.',
+      );
+    }
   }
 
   /// Where `flutter.js` lives in the build output.

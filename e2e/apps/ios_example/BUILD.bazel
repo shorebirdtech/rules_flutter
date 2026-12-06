@@ -1,0 +1,1023 @@
+load("@rules_apple//apple:ios.bzl", "ios_application")
+load("@rules_dart//dart:defs.bzl", "dart_analysis_options", "dart_test")
+load("@rules_flutter//flutter:defs.bzl", "dart_package_metadata", "flutter_application", "flutter_library")
+load(
+    "@rules_flutter//flutter:ios.bzl",
+    "IOS_DEFAULT_LAUNCH_STORYBOARD",
+    "IOS_DEFAULT_MAIN_STORYBOARD",
+    "IOS_MINIMUM_OS_VERSION",
+    "flutter_apple_bundle_version",
+    "flutter_ios_app",
+    "flutter_ios_app_framework_gen",
+    "flutter_ios_engine",
+    "flutter_ios_info_plist_gen",
+    "flutter_ios_native_frameworks_gen",
+    "flutter_ios_plugin_xcframeworks",
+    "flutter_ios_registrant_gen",
+    "flutter_ios_runner_lib_gen",
+    "flutter_ios_simulator_build",
+    "flutter_ios_simulator_build_test",
+    "flutter_ios_xcframeworks",
+)
+load("@rules_flutter//tools/e2e_testing:apple_analysis_test.bzl", "analyses_test", "command_line_tests", "dev_config_test", "one_application_configuration_test", "program_test", "skipped_test", "split_debug_info_test")
+load("@rules_flutter//tools/e2e_testing:apple_release_build.bzl", "apple_release_build")
+load("@rules_flutter//tools/e2e_testing:device_profile.bzl", "device_profile")
+load("@rules_swift//swift:swift.bzl", "swift_library")
+load(":add_to_app_swift_packages_test.bzl", "add_to_app_swift_packages_test")
+load(":simulator_mode_test.bzl", "device_needs_profile_test", "simulator_fastbuild_refused_test")
+
+exports_files(["pubspec.lock"])
+
+# =============================================================================
+# Shared: Flutter application (Dart compilation)
+# =============================================================================
+
+dart_package_metadata(
+    name = "pubspec-metadata",
+    package_name = "ios_example",
+)
+
+flutter_application(
+    name = "app_flutter",
+    # A first-party asset so the dev loop has something real to deliver here.
+    # iOS is the platform where this mattered: the runner reaches this target
+    # through a split transition, so the app's `flutter_assets` tree lives in a
+    # configuration no bare build produces. asset_reload_e2e_test edits
+    # assets/message.txt on the simulator and asserts the change arrives.
+    assets = glob(["assets/**"]),
+    # Not the default, and the same as `:app`'s, whose bundle and program must
+    # agree. Two numbers, which become three in the bundle as `flutter build`
+    # pads them.
+    build_name = "2.3",
+    build_number = "42",
+    main = "lib/main.dart",
+    minimum_os_version = IOS_MINIMUM_OS_VERSION,
+    package = ":pubspec-metadata",
+    deps = [
+        "@ios_deps//:material_ui",
+        "@rules_flutter//flutter:material_icons",
+    ],
+)
+
+# =============================================================================
+# Shared iOS targets (used by approaches 2 & 3)
+# =============================================================================
+
+flutter_ios_app_framework_gen(
+    name = "app_framework",
+    application = ":app_flutter",
+)
+
+flutter_ios_registrant_gen(
+    name = "app_registrant",
+    application = ":app_flutter",
+)
+
+flutter_ios_engine(name = "app_engine")
+
+flutter_ios_native_frameworks_gen(
+    name = "app_native_frameworks",
+    application = ":app_flutter",
+)
+
+# Shared version for approaches 2 & 3 and the app with extensions: the
+# application's, which the program reports and the app checks its own against.
+flutter_apple_bundle_version(
+    name = "app_version",
+    application = ":app_flutter",
+    tags = ["manual"],
+    visibility = ["//ios_example/extensions:__pkg__"],
+)
+
+# =============================================================================
+# Approach 1: Flutter-generated runner (flutter_ios_app)
+#
+# Recommended for most users. Requires ios/Runner/ from `flutter create`.
+# The macro auto-discovers Swift files, processes Info.plist (resolves Xcode
+# variables), and wires everything automatically.
+# =============================================================================
+
+flutter_ios_app(
+    name = "app",
+    application = ":app_flutter",
+    # Not the default, so :verify_ios_info_plist_test can see it arrive. Two
+    # numbers, which become three as `flutter build` pads them: 2.3.0.
+    build_name = "2.3",
+    build_number = "42",
+    bundle_id = "com.rulesflutter.ios.example",
+)
+
+# An application only a test may depend on, as one an integration test builds for
+# itself is, and an app over it. Everything `flutter_ios_app` declares around the
+# app has to be `testonly` too: `:testonly_app_build_test`.
+flutter_application(
+    name = "testonly_flutter",
+    testonly = True,
+    main = "lib/testonly_main.dart",
+    minimum_os_version = IOS_MINIMUM_OS_VERSION,
+    package = ":pubspec-metadata",
+    deps = ["@ios_deps//:flutter"],
+)
+
+flutter_ios_app(
+    name = "testonly_app",
+    testonly = True,
+    application = ":testonly_flutter",
+    bundle_id = "com.rulesflutter.ios.example.testonly",
+    tags = ["manual"],
+)
+
+# A second app in the same package, built from a second application of the
+# same Dart package.
+#
+# Regression guard for every output the pair would otherwise share: each app's
+# runner compiles into its own Swift module, and each App.framework is written
+# under its own target's directory. Either one hardcoded would make both apps
+# write one path and fail the build with conflicting actions.
+#
+# The second `flutter_application`, with an entry point of its own, is what
+# gives the guard its teeth, and costs the second Dart compile it looks like it
+# costs. Pointing both apps at one application gives the two App.frameworks
+# identical inputs, so their actions are identical, and Bazel shares identical
+# actions instead of reporting a conflict — which is exactly how this defect
+# survived here until 2026-09. Differing only in `minimum_os_version` does not
+# work either: that attribute is part of the configuration, so it separates the
+# two into different output directories where nothing can collide.
+flutter_application(
+    name = "app_flutter_second",
+    main = "lib/second_main.dart",
+    minimum_os_version = IOS_MINIMUM_OS_VERSION,
+    package = ":pubspec-metadata",
+    deps = ["@ios_deps//:flutter"],
+)
+
+flutter_ios_app(
+    name = "app_second",
+    application = ":app_flutter_second",
+    bundle_id = "com.rulesflutter.ios.example.second",
+)
+
+# The same app, signed for a physical device: `provisioning_profile` is the
+# only difference, so the device bundle is the identical construction rather
+# than a second one hand-assembled out of Tier-2 `_gen` rules.
+#
+# Signed with the developer's own profile, which is not in this repository:
+# `//ios_example:device_profile` is a flag whose default fails with the setup steps (copy
+# device.example/ to the git-ignored device/, then set
+# `--//ios_example:device_profile=//ios_example/device:profile` in .bazelrc.user; see README.md
+# "Device builds"). The flag keeps `bazel query 'deps(//...)'` from following
+# a label into the //ios_example/device package a fresh clone lacks. flutter_ios_app
+# defaults to `tags = ["manual"]`, so `bazel build //...` skips the target.
+device_profile()
+
+flutter_ios_app(
+    name = "app_device",
+    application = ":app_flutter",
+    bundle_id = "com.rulesflutter.ios.example",
+    provisioning_profile = ":device_profile",
+)
+
+# An app that ships App Intents. The library goes to `runner_deps` so the runner
+# links it, and to rules_apple's `app_intents`, which only extracts metadata.
+# :verify_ios_app_intents_test finds the intent in the bundle's metadata.
+swift_library(
+    name = "ping_intents",
+    srcs = ["intents/PingIntent.swift"],
+    # rules_apple's `app_intents` aspect refuses a library that does not name
+    # the AppIntents SDK framework.
+    linkopts = ["-Wl,-framework,AppIntents"],
+    module_name = "PingIntents",
+    tags = ["manual"],
+)
+
+flutter_ios_app(
+    name = "app_intents",
+    app_intents = [":ping_intents"],
+    application = ":app_flutter",
+    bundle_id = "com.rulesflutter.ios.example.intents",
+    runner_deps = [":ping_intents"],
+)
+
+# An app with extensions, built in //ios_example/extensions: a widget extension holding a
+# WidgetKit widget and a Control Center control, and a share extension. Each
+# extension's bundle id starts with the app's, and the app joins the App Group
+# the extensions declare by merging the same entitlements file into its own.
+# :verify_ios_extensions_test checks where each lands and what each declares.
+flutter_ios_app(
+    name = "app_extensions",
+    additional_entitlements = ["//ios_example/extensions:AppGroup.entitlements"],
+    application = ":app_flutter",
+    bundle_id = "com.rulesflutter.ios.example.extensions",
+    extensions = [
+        "//ios_example/extensions:share",
+        "//ios_example/extensions:widgets",
+    ],
+    # The extensions' version: an extension's must match its app's.
+    version = ":app_version",
+)
+
+# The same app for a device, signed with //ios_example/device's team wildcard profile. A
+# wildcard profile cannot grant an App Group, so the app and its extensions
+# leave the group out here; see README.md "App extensions".
+flutter_ios_app(
+    name = "app_extensions_device",
+    application = ":app_flutter",
+    bundle_id = "com.rulesflutter.ios.example.extensions",
+    extensions = [
+        "//ios_example/extensions:share_device",
+        "//ios_example/extensions:widgets_device",
+    ],
+    provisioning_profile = ":device_profile",
+    version = ":app_version",
+)
+
+# =============================================================================
+# Approach 2: Bazel-generated runner (flutter_ios_runner_lib_gen)
+#
+# For users without `flutter create` output. Uses template files from
+# rules_flutter. Only needs app_name. User manually wires ios_application.
+# =============================================================================
+
+flutter_ios_info_plist_gen(
+    name = "bazel_runner_info_plist",
+    app_name = "Flutter App",
+    module_name = "BazelRunner",
+)
+
+flutter_ios_runner_lib_gen(
+    name = "bazel_runner_lib",
+    application = ":app_flutter",
+    engine = ":app_engine",
+    module_name = "BazelRunner",
+    registrant = ":app_registrant",
+)
+
+ios_application(
+    name = "app_bazel_runner",
+    bundle_id = "com.rulesflutter.ios.example.bazelrunner",
+    families = ["iphone"],
+    infoplists = [":bazel_runner_info_plist"],
+    launch_storyboard = IOS_DEFAULT_LAUNCH_STORYBOARD,
+    minimum_os_version = IOS_MINIMUM_OS_VERSION,
+    tags = ["manual"],
+    version = ":app_version",
+    deps = [
+        ":app_framework",
+        # Native-asset frameworks. Declared above but easy to leave
+        # unwired: the app still builds and renders, then fails every
+        # native-asset call at runtime because dyld cannot resolve the
+        # framework-relative path the manifest records.
+        ":app_native_frameworks",
+        ":bazel_runner_lib",
+    ],
+)
+
+# =============================================================================
+# Approach 3: Custom runner (manual swift_library)
+#
+# For advanced users who want full control. User writes their own
+# AppDelegate/SceneDelegate, creates a swift_library with the registrant
+# from flutter_ios_registrant_gen, and wires into ios_application.
+# =============================================================================
+
+# Custom Info.plist with CustomRunner module name for scene delegate lookup.
+flutter_ios_info_plist_gen(
+    name = "custom_runner_info_plist",
+    app_name = "Custom Runner Example",
+    module_name = "CustomRunner",
+)
+
+swift_library(
+    name = "custom_runner_lib",
+    srcs = [
+        "custom_runner/AppDelegate.swift",
+        "custom_runner/SceneDelegate.swift",
+        ":app_registrant",
+    ],
+    data = [IOS_DEFAULT_MAIN_STORYBOARD],
+    module_name = "CustomRunner",
+    tags = ["manual"],
+    deps = [":app_engine"],
+)
+
+ios_application(
+    name = "app_custom_runner",
+    bundle_id = "com.rulesflutter.ios.example.customrunner",
+    families = ["iphone"],
+    infoplists = [":custom_runner_info_plist"],
+    launch_storyboard = IOS_DEFAULT_LAUNCH_STORYBOARD,
+    minimum_os_version = IOS_MINIMUM_OS_VERSION,
+    tags = ["manual"],
+    version = ":app_version",
+    deps = [
+        ":app_framework",
+        # Native-asset frameworks. Declared above but easy to leave
+        # unwired: the app still builds and renders, then fails every
+        # native-asset call at runtime because dyld cannot resolve the
+        # framework-relative path the manifest records.
+        ":app_native_frameworks",
+        ":custom_runner_lib",
+    ],
+)
+
+# =============================================================================
+# Tests
+# =============================================================================
+
+flutter_ios_simulator_build_test(
+    name = "ios_app_build_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [":app"],
+)
+
+# A `testonly` app builds: every target `flutter_ios_app` declares around it is
+# `testonly` too, so none is a non-test target depending on a `testonly`
+# application.
+flutter_ios_simulator_build_test(
+    name = "testonly_app_build_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [":testonly_app"],
+)
+
+# An app over pub plugins whose Apple side is a Swift package, built as its
+# Package.swift says: `flutter_qjs_next` compiles QuickJS's C sources with
+# defines its manifest sets, one of them for debug builds only;
+# `video_player_avfoundation` is four targets, one of them iOS-only.
+flutter_application(
+    name = "swiftpm_plugins_flutter",
+    main = "lib/swiftpm_plugins_main.dart",
+    minimum_os_version = IOS_MINIMUM_OS_VERSION,
+    package = ":pubspec-metadata",
+    deps = [
+        "@ios_deps//:ffi_dynamic_plugin",
+        "@ios_deps//:firebase_core",
+        "@ios_deps//:flutter",
+        "@ios_deps//:flutter_qjs_next",
+        "@ios_deps//:libremidi_flutter",
+        "@ios_deps//:resource_plugin",
+        "@ios_deps//:script_phase_plugin",
+        "@ios_deps//:swift6_plugin",
+        "@ios_deps//:video_player_avfoundation",
+    ],
+)
+
+# The app's own Swift code on FirebaseCore, from the repository of
+# firebase-ios-sdk that MODULE.bazel declares and hands to the firebase_core
+# plugin: the app carries one copy of the SDK. Linked whole, as nothing in the
+# runner calls it.
+swift_library(
+    name = "native_firebase",
+    srcs = ["native_firebase/NativeFirebase.swift"],
+    module_name = "NativeFirebase",
+    tags = ["manual"],
+    deps = ["@swiftpkg_firebase_ios_sdk//:FirebaseCore"],
+    alwayslink = True,
+)
+
+flutter_ios_app(
+    name = "swiftpm_plugins_app",
+    application = ":swiftpm_plugins_flutter",
+    bundle_id = "com.rulesflutter.ios.example.swiftpm",
+    runner_deps = [":native_firebase"],
+    tags = ["manual"],
+)
+
+# Property: an app reaches its application in the bundle's configuration
+# alone, so a build of it, and the dev tool's, compiles it once. This lock has
+# plugins whose Package.swift reads the app, so every app here is built in a
+# configuration of its own (`swiftpm_app_transition`), the whole of it.
+one_application_configuration_test(
+    name = "app_one_application_configuration_test",
+    target = ":app",
+)
+
+one_application_configuration_test(
+    name = "swiftpm_plugins_app_one_application_configuration_test",
+    target = ":swiftpm_plugins_app",
+)
+
+# The dev tool finds the application's dev config through the app, past the
+# rule that bundles it, which passes the application's provider on.
+dev_config_test(
+    name = "app_dev_config_test",
+    dev_config = "app_flutter_dev_config.json",
+    target = ":app",
+)
+
+flutter_ios_simulator_build(
+    name = "swiftpm_plugins_simulator",
+    testonly = True,
+    targets = [":swiftpm_plugins_app"],
+)
+
+dart_test(
+    name = "verify_ios_swiftpm_plugins_test",
+    args = ["$(rlocationpath :swiftpm_plugins_simulator)"],
+    data = [":swiftpm_plugins_simulator"],
+    main = "test/verify_ios_swiftpm_plugins_test.dart",
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+# Both apps in one build_test: a per-package module-name collision is an
+# analysis-time action conflict, so it fails here rather than at runtime.
+flutter_ios_simulator_build_test(
+    name = "ios_two_apps_one_package_build_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [
+        ":app",
+        ":app_second",
+    ],
+)
+
+simulator_fastbuild_refused_test(
+    name = "simulator_fastbuild_refused_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    target_under_test = ":app",
+)
+
+# Property: a device build without a provisioning profile fails, and says why.
+# rules_apple wants the profile also for an app it does not sign (the build
+# below is the sign-later one), which its own message does not explain.
+device_needs_profile_test(
+    name = "device_needs_profile_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    target_under_test = ":app",
+)
+
+# `:app` as the tests below read it: a simulator bundle, which is always a
+# debug build.
+flutter_ios_simulator_build(
+    name = "app_simulator",
+    testonly = True,
+    targets = [":app"],
+)
+
+# Reads the Info.plist out of the built .ipa. A debug build is not `-c opt`,
+# so this bundle carries the Dart VM service keys *and* the app's own Local
+# Network Privacy keys.
+dart_test(
+    name = "verify_ios_info_plist_test",
+    args = ["$(rlocationpath :app_simulator)"],
+    data = [":app_simulator"],
+    main = "test/verify_ios_info_plist_test.dart",
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+flutter_ios_simulator_build(
+    name = "app_intents_simulator",
+    testonly = True,
+    targets = [":app_intents"],
+)
+
+# The extracted App Intents metadata is in the bundle and names the intent, and
+# the runner links the library that declares it.
+dart_test(
+    name = "verify_ios_app_intents_test",
+    args = ["$(rlocationpath :app_intents_simulator)"],
+    data = [":app_intents_simulator"],
+    main = "test/verify_ios_app_intents_test.dart",
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+flutter_ios_simulator_build(
+    name = "app_extensions_simulator",
+    testonly = True,
+    targets = [":app_extensions"],
+)
+
+# Each extension is embedded in PlugIns/, names its extension point, and shares
+# the app's App Group.
+dart_test(
+    name = "verify_ios_extensions_test",
+    args = ["$(rlocationpath :app_extensions_simulator)"],
+    data = [":app_extensions_simulator"],
+    main = "test/verify_ios_extensions_test.dart",
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+# The app icon `flutter create` leaves in the tree, which this BUILD file
+# never mentions — `flutter_ios_app` discovers it, and the bundle has to
+# actually carry it.
+dart_test(
+    name = "verify_ios_app_icon_test",
+    args = ["$(rlocationpath :app_simulator)"],
+    data = [":app_simulator"],
+    main = "test/verify_ios_app_icon_test.dart",
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+flutter_ios_simulator_build_test(
+    name = "ios_bazel_runner_build_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [":app_bazel_runner"],
+)
+
+flutter_ios_simulator_build_test(
+    name = "ios_custom_runner_build_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [":app_custom_runner"],
+)
+
+# The package's lint ruleset, bundled with the pub package whose YAML its
+# `include:` resolves against. Named here rather than in a library's `deps`: a
+# lint ruleset is not a dependency of the code it lints, and listing it there
+# carries it into the `DartInfo` of every binary and test downstream. Listed in
+# the module's `//:analysis_config`.
+dart_analysis_options(
+    name = "options",
+    src = "analysis_options.yaml",
+    visibility = ["//:__pkg__"],
+    deps = ["@ios_deps//:very_good_analysis"],
+)
+
+# Static analysis over this example's Dart. The app rule is a bundle and
+# carries no DartInfo, so the sources are declared once more as a library for
+# the analyzer to stage.
+flutter_library(
+    name = "app_lib",
+    srcs = glob(["lib/**/*.dart"]),
+    package = ":pubspec-metadata",
+    deps = [
+        "@ios_deps//:audio_session",
+        "@ios_deps//:ffi_dynamic_plugin",
+        "@ios_deps//:firebase_core",
+        "@ios_deps//:flutter",
+        "@ios_deps//:flutter_qjs_next",
+        "@ios_deps//:geolocator_apple",
+        "@ios_deps//:libremidi_flutter",
+        "@ios_deps//:material_ui",
+        "@ios_deps//:permission_handler",
+        "@ios_deps//:resource_plugin",
+        "@ios_deps//:script_phase_plugin",
+        "@ios_deps//:swift6_plugin",
+        "@ios_deps//:video_player_avfoundation",
+        "@rules_flutter//flutter:material_icons",
+    ],
+)
+
+# =============================================================================
+# What a release iOS app ships
+#
+# `flutter build ios --release` strips App.framework/App. A release bundle is
+# a device build, which needs a provisioning profile this workspace does not
+# have, so the framework is checked where it is assembled: it is the same
+# `App` the bundle embeds. Flutter's release mode is every `-c` but `dbg`.
+# =============================================================================
+
+flutter_ios_app_framework_gen(
+    name = "release_framework",
+    application = ":app_flutter",
+    tags = ["manual"],
+)
+
+[
+    apple_release_build(
+        name = "release_framework_%s" % mode,
+        compilation_mode = mode,
+        ios_device = True,
+        targets = [":release_framework"],
+    )
+    for mode in ("fastbuild", "opt")
+]
+
+[
+    dart_test(
+        name = "verify_ios_release_stripped_%s_test" % mode,
+        data = [":release_framework_%s" % mode],
+        main = "test/verify_ios_release_stripped_test.dart",
+        target_compatible_with = ["@platforms//os:macos"],
+        deps = ["@rules_flutter//tools/e2e_testing"],
+    )
+    for mode in (
+        "fastbuild",
+        "opt",
+    )
+]
+
+# =============================================================================
+# The install name of App.framework/App
+#
+# A host app that links the framework records its install name, so it must be
+# `@rpath/App.framework/App` as `flutter build ios` makes it: the AOT snapshot
+# of every release mode, and the debug stub for a device and the simulator.
+# =============================================================================
+
+[
+    apple_release_build(
+        name = "install_name_framework_%s" % variant,
+        compilation_mode = mode,
+        ios_device = device,
+        targets = [":release_framework"],
+    )
+    for variant, mode, device in (
+        ("fastbuild", "fastbuild", True),
+        ("opt", "opt", True),
+        ("dbg_device", "dbg", True),
+        ("dbg_simulator", "dbg", False),
+    )
+]
+
+[
+    dart_test(
+        name = "verify_ios_app_install_name_%s_test" % variant,
+        data = [":install_name_framework_%s" % variant],
+        main = "test/verify_ios_app_install_name_test.dart",
+        target_compatible_with = ["@platforms//os:macos"],
+        deps = ["@rules_flutter//tools/e2e_testing"],
+    )
+    for variant in (
+        "fastbuild",
+        "opt",
+        "dbg_device",
+        "dbg_simulator",
+    )
+]
+
+# =============================================================================
+# The build as a whole
+# =============================================================================
+
+# Property: the simulator wrappers build debug mode whatever mode flags the
+# command line carries, `--@rules_flutter//flutter:profile` among them. A
+# `bazel test //... -c opt --@rules_flutter//flutter:profile` run (the way to
+# test a profile build of the other targets) must still analyse them.
+test_suite(
+    name = "simulator_command_line_tests",
+    tests = command_line_tests(
+        name = "simulator_build",
+        profile = False,
+        target = ":app_simulator",
+    ) + command_line_tests(
+        name = "simulator_build_test",
+        profile = False,
+        target = ":ios_app_build_test",
+    ),
+)
+
+# The same with the profile flag, which the other targets in a profile run
+# need and the wrappers must not trip over.
+test_suite(
+    name = "simulator_profile_command_line_tests",
+    tests = command_line_tests(
+        name = "simulator_build_profile",
+        profile = True,
+        target = ":app_simulator",
+    ) + command_line_tests(
+        name = "simulator_build_test_profile",
+        profile = True,
+        target = ":ios_app_build_test",
+    ),
+)
+
+# Property: a `flutter_ios_app` that declares itself for one platform is
+# skipped for another, not failed, and what the user declares on it is kept.
+#
+# Each test passes by being skipped (see `skipped_test`); `..._control_test`
+# is the same app where it is compatible, and passes by analysing.
+flutter_ios_app(
+    name = "app_macos_only",
+    application = ":app_flutter",
+    bundle_id = "com.rulesflutter.ios.example.macosonly",
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+flutter_ios_app(
+    name = "app_windows_only",
+    application = ":app_flutter",
+    bundle_id = "com.rulesflutter.ios.example.windowsonly",
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+# Property: an iOS app over an application with an iOS-only dependency is
+# built for iOS and passes on its program for analysis, rather than being
+# skipped: nothing configures its application for any platform but the
+# bundle's. A regression shows as this test SKIPPED, not FAILED, since Bazel
+# skips a test of an incompatible target; `bazel build //ios_example:ios_only_app` says
+# so outright.
+flutter_application(
+    name = "ios_only_flutter",
+    main = "lib/testonly_main.dart",
+    minimum_os_version = IOS_MINIMUM_OS_VERSION,
+    package = ":pubspec-metadata",
+    deps = [
+        "//ios_example/ios_only",
+        "@ios_deps//:flutter",
+    ],
+)
+
+flutter_ios_app(
+    name = "ios_only_app",
+    application = ":ios_only_flutter",
+    bundle_id = "com.rulesflutter.ios.example.iosonly",
+)
+
+program_test(
+    name = "ios_only_app_program_test",
+    main = "lib/testonly_main.dart",
+    target = ":ios_only_app",
+)
+
+# Property: an obfuscated device build's `.symbols`, which reads its stack
+# traces back, is the one of the snapshot the bundle ships, named as `flutter
+# build ipa --split-debug-info` names it.
+analyses_test(
+    name = "ios_app_macos_only_control_test",
+    target = ":app_macos_only",
+)
+
+skipped_test(
+    name = "ios_app_user_constraint_skipped_test",
+    target = ":app_windows_only",
+)
+
+skipped_test(
+    name = "ios_app_macos_only_skipped_on_linux_test",
+    on_linux = True,
+    target = ":app_macos_only",
+)
+
+skipped_test(
+    name = "ios_app_skipped_on_linux_test",
+    on_linux = True,
+    target = ":app",
+)
+
+# The same app for a device, built as a release and not signed, so that its
+# release link can be read on any machine: rules_apple wants a provisioning
+# profile for every device build, and this one is a plain property list in the
+# shape of one (profiles/unsigned.mobileprovision).
+flutter_ios_app(
+    name = "swiftpm_plugins_app_device",
+    application = ":swiftpm_plugins_flutter",
+    bundle_id = "com.rulesflutter.ios.example.swiftpm",
+    provisioning_profile = "profiles/unsigned.mobileprovision",
+)
+
+apple_release_build(
+    name = "swiftpm_plugins_app_release",
+    compilation_mode = "opt",
+    ios_device = True,
+    sign = False,
+    targets = [":swiftpm_plugins_app_device"],
+)
+
+# Property: an obfuscated device build's `.symbols`, which reads its stack
+# traces back, is the one of the snapshot the bundle ships, named as `flutter
+# build ipa --split-debug-info` names it.
+split_debug_info_test(
+    name = "ios_app_split_debug_info_test",
+    ios_device = True,
+    symbols = "app.ios-arm64.symbols",
+    target = ":swiftpm_plugins_app_device",
+)
+
+dart_test(
+    name = "verify_ios_release_ffi_symbols_test",
+    args = ["$(rlocationpath :swiftpm_plugins_app_release)"],
+    data = [":swiftpm_plugins_app_release"],
+    main = "test/verify_ios_release_ffi_symbols_test.dart",
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+# What a signed app's entitlements say, as rules_apple hands them to codesign,
+# against a team wildcard development profile
+# (profiles/team_wildcard.mobileprovision) and an App Store distribution profile
+# (profiles/app_store.mobileprovision). Both grant a wildcard keychain group,
+# and the distribution profile `beta-reports-active`. Against each, one app
+# declares no capability, as `flutter create` leaves it, and the other a
+# keychain group of its own.
+flutter_ios_app(
+    name = "signing_plain_app_device",
+    application = ":app_flutter",
+    bundle_id = "com.rulesflutter.ios.example.signing",
+    provisioning_profile = "profiles/team_wildcard.mobileprovision",
+)
+
+flutter_ios_app(
+    name = "signing_keychain_app_device",
+    application = ":app_flutter",
+    bundle_id = "com.rulesflutter.ios.example.signing.keychain",
+    entitlements = "signing/SharedKeychain.entitlements",
+    provisioning_profile = "profiles/team_wildcard.mobileprovision",
+)
+
+flutter_ios_app(
+    name = "signing_store_plain_app_device",
+    application = ":app_flutter",
+    bundle_id = "com.rulesflutter.ios.example.signing.store",
+    provisioning_profile = "profiles/app_store.mobileprovision",
+)
+
+flutter_ios_app(
+    name = "signing_store_keychain_app_device",
+    application = ":app_flutter",
+    bundle_id = "com.rulesflutter.ios.example.signing.store",
+    entitlements = "signing/SharedKeychain.entitlements",
+    provisioning_profile = "profiles/app_store.mobileprovision",
+)
+
+apple_release_build(
+    name = "signing_entitlements",
+    compilation_mode = "opt",
+    entitlements = True,
+    ios_device = True,
+    sign = False,
+    targets = [
+        ":signing_keychain_app_device",
+        ":signing_plain_app_device",
+        ":signing_store_keychain_app_device",
+        ":signing_store_plain_app_device",
+    ],
+)
+
+dart_test(
+    name = "verify_ios_signing_entitlements_test",
+    args = ["$(rlocationpaths :signing_entitlements)"],
+    data = [":signing_entitlements"],
+    main = "test/verify_ios_signing_entitlements_test.dart",
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        "@rules_dart//dart/runfiles",
+        "@rules_flutter//tools/e2e_testing",
+    ],
+)
+
+# =============================================================================
+# Plugins whose Package.swift decides its defines from the app
+# =============================================================================
+
+# permission_handler_apple compiles in each permission whose usage description
+# the app's Info.plist has. This app's plist explains the camera and nothing
+# else, so the camera's code is in it and the microphone's is not.
+flutter_application(
+    name = "permission_flutter",
+    main = "lib/permission_main.dart",
+    minimum_os_version = IOS_MINIMUM_OS_VERSION,
+    package = ":pubspec-metadata",
+    deps = [
+        "@ios_deps//:flutter",
+        "@ios_deps//:permission_handler",
+    ],
+)
+
+flutter_ios_app(
+    name = "permission_app",
+    application = ":permission_flutter",
+    bundle_id = "com.rulesflutter.ios.example.permission",
+    info_plist = "app_settings/Info.plist",
+    tags = ["manual"],
+)
+
+# audio_session and geolocator_apple read an environment variable each, which
+# the app sets for their manifests, as a shell would under `flutter build`.
+flutter_application(
+    name = "audio_session_flutter",
+    main = "lib/audio_session_main.dart",
+    minimum_os_version = IOS_MINIMUM_OS_VERSION,
+    package = ":pubspec-metadata",
+    deps = [
+        "@ios_deps//:audio_session",
+        "@ios_deps//:flutter",
+        "@ios_deps//:geolocator_apple",
+    ],
+)
+
+flutter_ios_app(
+    name = "audio_session_app",
+    application = ":audio_session_flutter",
+    bundle_id = "com.rulesflutter.ios.example.audiosession",
+    swift_package_environment = {
+        "AUDIO_SESSION_MICROPHONE": "1",
+        "BYPASS_PERMISSION_LOCATION_ALWAYS": "1",
+    },
+    tags = ["manual"],
+)
+
+flutter_ios_simulator_build(
+    name = "permission_simulator",
+    testonly = True,
+    targets = [":permission_app"],
+)
+
+flutter_ios_simulator_build(
+    name = "audio_session_simulator",
+    testonly = True,
+    targets = [":audio_session_app"],
+)
+
+dart_test(
+    name = "verify_ios_app_settings_plugins_test",
+    args = [
+        "$(rlocationpath :permission_simulator)",
+        "$(rlocationpath :audio_session_simulator)",
+    ],
+    data = [
+        ":audio_session_simulator",
+        ":permission_simulator",
+    ],
+    main = "test/verify_ios_app_settings_plugins_test.dart",
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+# =============================================================================
+# Add-to-app with a plugin on a remote Swift package
+#
+# firebase_core depends on firebase-ios-sdk, which depends on GoogleUtilities
+# and Promises. Each module of theirs is an xcframework of its own beside the
+# plugin's, as `flutter build ios-framework` makes each pod a plugin depends
+# on one, and so is firebase_core's Objective-C target, a module its Swift
+# interface imports.
+# =============================================================================
+
+flutter_application(
+    name = "add_to_app_module",
+    main = "lib/add_to_app_main.dart",
+    package = ":pubspec-metadata",
+    deps = [
+        "@ios_deps//:firebase_core",
+        "@ios_deps//:flutter",
+    ],
+)
+
+flutter_ios_xcframeworks(
+    name = "module_ios",
+    application = ":add_to_app_module",
+    tags = ["manual"],
+)
+
+# The plugin xcframeworks alone, the Tier 2 rule the macro uses.
+flutter_ios_plugin_xcframeworks(
+    name = "module_ios_plugins",
+    application = ":add_to_app_module",
+    tags = ["manual"],
+)
+
+_ADD_TO_APP_SWIFT_PACKAGE_MODULES = [
+    "FBLPromises",
+    "Firebase",
+    "FirebaseCore",
+    "FirebaseCoreInternal",
+    "FirebaseInstallations",
+    "GoogleUtilities_Environment",
+    "GoogleUtilities_Logger",
+    "GoogleUtilities_NSData",
+    "GoogleUtilities_UserDefaults",
+    "third_party_IsAppEncrypted",
+]
+
+add_to_app_swift_packages_test(
+    name = "add_to_app_swift_packages_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    target_under_test = ":module_ios_plugins",
+    xcframeworks = [
+        "firebase_core",
+        "firebase_core_objc",
+    ] + _ADD_TO_APP_SWIFT_PACKAGE_MODULES,
+)
+
+apple_release_build(
+    name = "add_to_app_ios_release",
+    compilation_mode = "fastbuild",
+    sign = False,
+    tags = ["manual"],
+    targets = [":module_ios"],
+)
+
+# The module as a host gets it: each module's code in its own framework, the
+# plugin's linking them, each resource bundle in its module's framework.
+dart_test(
+    name = "add_to_app_ios_swift_packages_test",
+    args = ["$(rlocationpath :add_to_app_ios_release)"] + _ADD_TO_APP_SWIFT_PACKAGE_MODULES,
+    data = [":add_to_app_ios_release"],
+    main = "test/add_to_app_swift_packages_test.dart",
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@rules_flutter//tools/e2e_testing"],
+)
+
+# An app whose launch graph reaches a second application of its package, as an
+# app does that carries another Flutter application's output (a bundled data
+# dependency, say). `flutter_dev_files_aspect` follows every attribute, so the
+# build of this launch target lists both applications' `_dev_config.json` in one
+# configuration, and the dev tool must pick the running application's.
+# `flutter_bazel run -t //ios_example:app_sibling_reach` is the check that hot reload works.
+swift_library(
+    name = "sibling_reach",
+    srcs = ["sibling_reach/Reach.swift"],
+    data = [":app_flutter_second"],
+    module_name = "SiblingReach",
+    tags = ["manual"],
+)
+
+flutter_ios_app(
+    name = "app_sibling_reach",
+    application = ":app_flutter",
+    bundle_id = "com.rulesflutter.ios.example.siblingreach",
+    runner_deps = [":sibling_reach"],
+)

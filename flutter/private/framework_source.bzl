@@ -19,11 +19,25 @@ as an attribute, so Bazel fetches the source before they run.
 
 load("@rules_dart//dart/pub:pub_versions.bzl", "is_semver", "version_constraint_allows", "version_constraint_error")
 load("//flutter/private:failing_targets.bzl", "write_failing_build")
-load("//flutter/private:pub_resolve.bzl", "lock_directory")
 
 visibility("//flutter/...")
 
 FRAMEWORK_JSON = "flutter_framework.json"
+
+def lock_directory(lock):
+    """The directory of a lock, from the root of its repository.
+
+    The lock's Bazel package, and below it whatever directory the label's
+    name reaches (`//app:lock/pubspec.lock` is in `app/lock`).
+
+    Args:
+        lock: The lock's `Label`.
+
+    Returns:
+        The directory, `/`-separated; empty for the repository root.
+    """
+    parts = [p for p in [lock.package, lock.name.rpartition("/")[0]] if p]
+    return "/".join(parts)
 
 def framework_root(ctx):
     """The root of the framework source a repository rule was given.
@@ -75,6 +89,22 @@ def write_failing_stub(ctx, names, message):
 # package's entry of one of these names is never linked in, as rules_dart's
 # `link_pub_files` links none.
 NEVER_LINKED = ["BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod"]
+
+def missing_sdk_package_message(name, version):
+    """What a build of a Flutter release says of a lock's SDK package the release does not have.
+
+    Args:
+        name: The package.
+        version: The Flutter release.
+
+    Returns:
+        The message, which the package's target fails with.
+    """
+    return (
+        "pubspec.lock lists `{name}` from the Flutter SDK, but Flutter {version}'s " +
+        "source has no packages/{name}; re-resolve the lock with the pinned " +
+        "toolchain (`bazel run @rules_flutter//flutter/pub -- get`)."
+    ).format(name = name, version = version)
 
 def link_framework_package(ctx, package_name, written = []):
     """Links `packages/<package_name>` of the framework source at the repository root.

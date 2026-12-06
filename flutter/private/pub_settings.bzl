@@ -1,53 +1,14 @@
-"""The `pub` extension's root-only statements: `flutter_pub.settings` and ignored hooks."""
+"""The `pub` extension's `flutter_pub.annotation` tags, which only the root module may use.
+
+Its `flutter_pub.settings` and ignored hooks are read by rules_dart's
+`root_only_settings`, as rules_dart's `pub` reads its own.
+"""
 
 visibility("//flutter/...")
 
-def root_only_settings(modules):
-    """The root's `flutter_pub.settings` and ignored hooks, refusing either from any other module.
-
-    How the build's version choices are reported is the root's to decide, as
-    is whether a hook matters: that depends on the programs the build makes,
-    which are the root's. Pure, so a unit test reads the error.
-
-    Args:
-      modules: The extension's modules (`module_ctx.modules`).
-
-    Returns:
-      `struct(check, ignore_hooks, error)`: the root's level for its raised
-      requests, the packages whose hooks the root declared irrelevant, and the
-      message refusing the statements, None when there is none.
-    """
-    check = "warning"
-    ignore_hooks = {}
-    for mod in modules:
-        if not mod.is_root:
-            if mod.tags.settings:
-                return struct(check = check, ignore_hooks = {}, error = (
-                    "Module `%s` uses `flutter_pub.settings`, which only the root module may use: " +
-                    "how the build's version choices are reported is the root's to decide. " +
-                    "Remove it from that module."
-                ) % mod.name)
-            hooks = []
-            for lock_tag in mod.tags.from_lock:
-                hooks.extend(lock_tag.ignore_hooks)
-            if hooks:
-                return struct(check = check, ignore_hooks = {}, error = (
-                    "Module `%s` ignores the build hooks of %s, which only the root module " +
-                    "may do: whether a hook matters depends on the programs the build makes, " +
-                    "which are the root's. Remove `ignore_hooks` from that module's " +
-                    "`flutter_pub.from_lock`; the root declares the hooks its programs never reach."
-                ) % (mod.name, ", ".join(["`%s`" % h for h in sorted(hooks)])))
-            continue
-        if len(mod.tags.settings) > 1:
-            return struct(check = check, ignore_hooks = {}, error = (
-                "The root module uses `flutter_pub.settings` %d times; state it once."
-            ) % len(mod.tags.settings))
-        for settings in mod.tags.settings:
-            check = settings.check_direct_dependencies
-        for lock_tag in mod.tags.from_lock:
-            for name in lock_tag.ignore_hooks:
-                ignore_hooks[name] = True
-    return struct(check = check, ignore_hooks = ignore_hooks, error = None)
+# The platforms whose native library a `flutter_pub.annotation` may replace,
+# each by the attribute `<platform>_library`.
+LIBRARY_PLATFORMS = ["android", "ios", "linux", "macos", "windows"]
 
 def root_annotations(modules, maven_prefix):
     """The root's `flutter_pub.annotation` tags, by package, refusing any from another module.
@@ -63,8 +24,10 @@ def root_annotations(modules, maven_prefix):
 
     Returns:
       `struct(by_package, error)`: the annotation fields by package name (a
-      dict of `android_deps`, a list of label strings, and
-      `build_config_fields`, field name to Java expression), and the message
+      dict of `android_deps`, a list of label strings,
+      `build_config_fields`, field name to Java expression, and `libraries`,
+      platform to the label string of the library that replaces the
+      generated one there), and the message
       refusing the statements, None when there is none.
     """
     by_package = {}
@@ -90,9 +53,22 @@ def root_annotations(modules, maven_prefix):
                         "`android_deps`, which is not an artifact of `@rules_flutter_maven`. " +
                         "Write `\"@rules_flutter_maven//:<artifact target>\"`."
                     ) % (tag.package, dep))
+            libraries = {}
+            for platform in LIBRARY_PLATFORMS:
+                label = getattr(tag, platform + "_library", None)
+                if label != None:
+                    libraries[platform] = str(label)
+            if "android" in libraries and (android_deps or tag.build_config_fields):
+                return struct(by_package = {}, error = (
+                    "`flutter_pub.annotation(package = \"{pkg}\")` gives `android_library` and " +
+                    "`{field}`. `{field}` adds to the Android library rules_flutter generates, and " +
+                    "`android_library` replaces that library. Give the replacement what it needs " +
+                    "itself, and drop `{field}`."
+                ).format(pkg = tag.package, field = "android_deps" if android_deps else "build_config_fields"))
             by_package[tag.package] = {
                 "android_deps": android_deps,
                 "build_config_fields": dict(tag.build_config_fields),
+                "libraries": libraries,
             }
     return struct(by_package = by_package, error = None)
 

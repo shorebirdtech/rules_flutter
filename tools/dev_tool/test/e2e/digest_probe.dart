@@ -47,7 +47,12 @@ const fakeFlutterVersion = '0.0.0';
 
 /// One repository to declare in the generated workspace.
 class ProbeRepo {
-  const ProbeRepo(this.name, this.rule, this.attrs, {this.bzl});
+  const ProbeRepo(
+    this.name,
+    this.rule,
+    this.attrs, {
+    this.bzl,
+  });
 
   /// The apparent name, as given to `--repo=@name`.
   final String name;
@@ -90,36 +95,51 @@ List<ProbeRepo> hostedPubPackage(
     },
     bzl: '@rules_dart//dart/pub:pub_lock_package.bzl',
   ),
-  ProbeRepo(name, 'flutter_pub_package', {
-    'files': str('@${name}_files//:BUILD.bazel'),
-    'package_name': str(package),
-  }),
+  ProbeRepo(
+    name,
+    'flutter_pub_package',
+    {
+      'files': str('@${name}_files//:BUILD.bazel'),
+      'package_name': str(package),
+    },
+  ),
 ];
 
-/// A Flutter SDK package's source repository [name] and the repository its
-/// files are extracted into from the Flutter source tarball of
-/// [fakeFlutterVersion], checked against [sha256], as `flutter_pub.from_lock()`
-/// declares the two. [packages] are those the release's source has; [attrs]
-/// are more attributes of the package's repository (its `sdk`, say).
+/// The repository [name] that `packages/` of the Flutter source tarball of
+/// [fakeFlutterVersion] is extracted into, checked against [sha256], as
+/// `flutter_pub.from_lock()` declares one per release for its SDK packages to
+/// link from. [packages] are those the release's source has, each a pub files
+/// root at `packages/<name>`.
+ProbeRepo flutterSourcePackages(
+  String name, {
+  required String sha256,
+  required List<String> packages,
+}) => ProbeRepo(name, 'flutter_source_packages', {
+  'flutter_version': str(fakeFlutterVersion),
+  'sha256': str(sha256),
+  'packages': '[${packages.map(str).join(', ')}]',
+});
+
+/// A Flutter SDK package's source repository [name], linked from [package]
+/// of [source], a [flutterSourcePackages], as `flutter_pub.from_lock()`
+/// declares it. [attrs] are more attributes of the package's repository (its
+/// `sdk`, say).
 List<ProbeRepo> sdkSourcePackage(
   String name, {
   required String package,
-  required String sha256,
-  required List<String> packages,
+  required String source,
   Map<String, String> attrs = const {},
 }) => [
-  ProbeRepo('${name}_files', 'flutter_source_files', {
-    'package_name': str(package),
-    'flutter_version': str(fakeFlutterVersion),
-    'sha256': str(sha256),
-    'packages': '[${packages.map(str).join(', ')}]',
-  }),
-  ProbeRepo(name, 'flutter_pub_package', {
-    'files': str('@${name}_files//:BUILD.bazel'),
-    'package_name': str(package),
-    'version': str('0.0.0'),
-    ...attrs,
-  }),
+  ProbeRepo(
+    name,
+    'flutter_pub_package',
+    {
+      'files': str('@$source//packages/$package:BUILD.bazel'),
+      'package_name': str(package),
+      'version': str('0.0.0'),
+      ...attrs,
+    },
+  ),
 ];
 
 /// A Starlark string literal.
@@ -218,9 +238,15 @@ Future<Probe> probe({
   // Declared by an extension of the probe's own, which can call both a
   // repository rule and a function that declares one, as rules_flutter's own
   // extensions do.
+  final symbols = <String, Set<String>>{};
+  for (final repo in repos) {
+    symbols.putIfAbsent(repo.bzlLabel, () => {}).add(repo.rule);
+  }
   final declarations = StringBuffer();
-  for (final repo in {for (final r in repos) r.rule: r}.values) {
-    declarations.writeln('load("${repo.bzlLabel}", "${repo.rule}")');
+  for (final MapEntry(key: label, value: names) in symbols.entries) {
+    declarations.writeln(
+      'load(${str(label)}, ${(names.toList()..sort()).map(str).join(', ')})',
+    );
   }
   declarations
     ..writeln('\ndef _declare(module_ctx):')

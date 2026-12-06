@@ -940,8 +940,9 @@ class Bazel {
     return (exitCode: exitCode, tail: err.tail);
   }
 
-  /// Returns the label of the `flutter_application` target within [target]'s
-  /// dependency tree (e.g. `//:app`), or null if none is found.
+  /// Returns the labels of the `flutter_application` targets within [target]'s
+  /// dependency tree (e.g. `//:app`), empty if none is found. More than one
+  /// when the target reaches a sibling application beside the one it launches.
   ///
   /// The dev tool builds this label directly to materialize the
   /// `flutter_application`'s `DefaultInfo` outputs (the hot-reload
@@ -954,7 +955,7 @@ class Bazel {
   /// with a typo in it must not be reported as "No flutter_application found in
   /// deps of $target", which describes a target wired the wrong way and sends
   /// the reader to rewrite a dependency list that is fine.
-  Future<String?> cqueryFlutterAppLabel(
+  Future<List<String>> cqueryFlutterAppLabels(
     String target, {
     required String workspace,
     String? compilationMode,
@@ -976,15 +977,13 @@ class Bazel {
         diagnostics: (result.stderr as String).trim(),
       );
     }
-    for (final line in LineSplitter.split(result.stdout as String)) {
-      final t = line.trim();
-      if (t.startsWith('//') || t.startsWith('@')) {
+    return [
+      for (final line in LineSplitter.split(result.stdout as String))
         // cquery --output=label prints "<label> (<config hash>)"; keep the
         // label.
-        return t.split(' ').first;
-      }
-    }
-    return null;
+        if (line.trim().startsWith('//') || line.trim().startsWith('@'))
+          line.trim().split(' ').first,
+    ];
   }
 
   /// Every output file of the `flutter_application` inside [target]'s deps, in
@@ -1123,6 +1122,14 @@ class Bazel {
   ///
   /// Throws [BazelInvocationFailure] when Bazel cannot say: the answer decides
   /// which edits a reload can see, and guessing it would drop some silently.
+  ///
+  /// `bazel mod` evaluates every module extension of the graph, whichever
+  /// repositories it is asked about, and exits non-zero when any of them
+  /// fails, including a dependency's that no build reaches (protobuf 36.2's
+  /// crate_universe call, which has no lockfile, say). It still describes each
+  /// repository it can, and the repositories a build reaches are ones it can:
+  /// so the answer counts when it describes every one of [repos], whatever the
+  /// exit code.
   Future<Map<String, String>> localRepositories(
     Iterable<String> repos, {
     required String workspace,
@@ -1131,7 +1138,8 @@ class Bazel {
     if (repos.isEmpty) return const {};
     final args = showRepoArgs(repos, moduleGraphFlags: moduleGraphFlags);
     final result = await run(args, workingDirectory: workspace);
-    if (result.exitCode != 0) {
+    if (result.exitCode != 0 &&
+        !describedRepositories(result.stdout as String).containsAll(repos)) {
       throw BazelInvocationFailure(
         command: args.take(2).join(' '),
         diagnostics: result.stderr as String,

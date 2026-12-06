@@ -50,8 +50,8 @@ def _a_cycle_is_one_library_over_its_members_test_impl(ctx):
     )
     asserts.true(env, 'load("@rules_flutter//flutter/private:generated_repos.bzl", "flutter_pub_library")' in flutter, flutter)
     asserts.true(env, '\nflutter_pub_library(\n    name = "dio",' in flutter, flutter)
-    asserts.true(env, '    members = ["@flutter_pub__dio//:dio", "@flutter_pub__dio_web_adapter//:dio_web_adapter"],' in flutter, flutter)
-    asserts.true(env, '    deps = ["@flutter_pub_lib__path//:path"],' in flutter, flutter)
+    asserts.true(env, '    members = [\n        "@flutter_pub__dio//:dio",\n        "@flutter_pub__dio_web_adapter//:dio_web_adapter",\n    ],' in flutter, flutter)
+    asserts.true(env, '    deps = [\n        "@flutter_pub_lib__path//:path",\n    ],' in flutter, flutter)
 
     # Each member's own dependencies, which its plugin's are read from.
     asserts.true(env, '    member_dependencies = {"dio": ["dio_web_adapter", "path"], "dio_web_adapter": ["dio"]},\n' in flutter, flutter)
@@ -65,7 +65,7 @@ def _a_cycle_is_one_library_over_its_members_test_impl(ctx):
     )
     asserts.true(env, 'load("@rules_dart//dart/pub:pub_library.bzl", "pub_library")' in dart, dart)
     asserts.true(env, "\npub_library(\n" in dart, dart)
-    asserts.true(env, "    deps = [],\n" in dart, dart)
+    asserts.false(env, "deps" in dart, dart)
 
     return unittest.end(env)
 
@@ -112,7 +112,7 @@ def _package_test_carries_the_runner_test_impl(ctx):
     asserts.true(env, '\npub_test_runner(\n    name = "test",' in content, content)
     asserts.true(env, '    library = ":test_library",' in content, content)
     asserts.true(env, '\npub_library(\n    name = "test_library",' in content, content)
-    asserts.true(env, '    members = ["@flutter_pub__test//:test"],' in content, content)
+    asserts.true(env, '    members = [\n        "@flutter_pub__test//:test",\n    ],' in content, content)
 
     # Any other package is its library alone.
     asserts.false(env, "pub_test_runner" in make_library_build_content("test_api", ["@flutter_pub__test_api//:test_api"], [], False))

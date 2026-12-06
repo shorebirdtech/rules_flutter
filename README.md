@@ -6,138 +6,48 @@ Bazel rules for building Flutter apps.
 
 rules_flutter compiles Dart to kernel or AOT native code, bundles assets, and packages the result for macOS, iOS, Android, Linux, Windows, and the web. It builds on [rules_dart](https://github.com/aran/rules_dart) for Dart compilation and hands platform packaging to the rulesets that already do it well: `rules_apple`, `rules_android`, and friends. It also ships a dev tool, `flutter_bazel`, that gives you hot reload, hot restart, and an HTTP channel for driving a running app from an AI agent or script. It also supports [frustrate](https://github.com/aran/frustrate), which allows Rust code to be used in apps built with rules_flutter.
 
-## Migrating from 0.1.0
+## Migrating from 0.2.0
 
-1. Bazel 9.3 or newer.
-2. Flutter 3.50.0 or later. rules_flutter asks for 3.50.0, and 3.47 is no
-   longer supported: `flutter.toolchain(flutter_version = "3.47.9")` fails.
-   Raise the pin and regenerate `pubspec.lock` with the new Flutter (see
-   [Regenerating pubspec.lock](#regenerating-pubspeclock)). A framework of
-   your own must be 3.50 or later too. `package:flutter/material.dart` and
-   `cupertino.dart` still work; to move to the `material_ui` and
-   `cupertino_ui` packages, as `flutter create` now writes an app, add the
-   package to `pubspec.yaml` and its `@deps` target to `deps` (see
-   [Your first app](#your-first-app)).
-3. Custom SDKs: `flutter.toolchain` takes only a release, and its
-   `framework`, `engine` and `material_fonts_sha256` are removed. Each form
-   of custom SDK has a tag of its own, which requires the attributes that
-   form needs:
-   - `framework` and `engine` → `flutter.custom_sdk(name, framework, engine, hosts)`,
-     where `hosts` names the machines the engine serves (`["host"]` for
-     `flutter_local_engine`).
-     For a flutter/flutter checkout and the engine built in it,
-     `flutter.checkout(name)` replaces both repositories and reads the
-     engine from `$FLUTTER_CHECKOUT/engine/src/out`, never from
-     `FLUTTER_ENGINE`.
-   - `engine` with `flutter_version` →
-     `flutter.custom_engine(name, engine, hosts, flutter_version)`.
-   - `framework` with `flutter_version` →
-     `flutter.custom_framework(name, framework, flutter_version)`.
-   - `material_fonts_sha256` → the same attribute on `flutter.custom_sdk`,
-     `flutter.custom_framework` or `flutter.checkout`.
-
-   A custom SDK can't be named `flutter`, the release every module may ask
-   a version of. To build with one by default, give it another name and
-   choose it with `flutter.use_sdk(name = "<name>")` in `MODULE.bazel`,
-   which replaces setting `--@rules_flutter//flutter:sdk=<name>` in
-   `.bazelrc`; the flag still overrides it. The flag's default is now empty,
-   meaning that choice, so a `config_setting` matching the flag to `flutter`
-   no longer matches a build that does not set it. See
-   [Custom engines and frameworks](#custom-engines-and-frameworks).
-4. Every file in the `srcs` of a `flutter_application`,
-   `flutter_application_variant` or `flutter_test` must be loaded from its
-   `main`, through imports, exports and parts. A file it never loads fails
-   the build, naming it: remove it from `srcs` or import it, and put a file
-   read at run time in `data`. `bazel run @rules_dart//dart/unused_deps -- //...`
-   lists them. `features = ["-dart_unused_deps"]` turns this check off,
-   with the unused-deps check. See [Pub packages](#pub-packages).
-5. Apple plugins that use remote Swift packages (the FlutterFire plugins'
-   `firebase-ios-sdk`, say): your root module now declares those packages,
-   and rules_flutter declares none. Run `bazel run @<hub>//swift:packages`
-   and add what it prints: a `Package.swift` at the workspace root listing
-   the packages, rules_swift_package_manager's `swift_deps.from_package` and
-   `use_repo` in `MODULE.bazel`, and `inject_repo(flutter_pub, ...)` naming
-   the packages' repositories. Keep `swift_package_resolved` on
-   `flutter_pub.from_lock`, naming the same `Package.resolved`, and re-pin it
-   with `bazel run @swift_package//:update`. A pin that a plugin's
-   `Package.swift` doesn't accept fails the build. `bazel run @<hub>//swift:resolve`
-   is removed. Firebase with explicit Clang modules also needs the target
-   modifications in [Explicit Clang modules on macOS and iOS](#explicit-clang-modules-on-macos-and-ios).
-   See [Swift packages a plugin depends on](#swift-packages-a-plugin-depends-on).
-6. Signed iOS apps get the entitlements Xcode gives them (see `entitlements`
-   under [iOS](#ios)), no longer all their provisioning profile grants:
-   - An app with no entitlements file was signed with everything its profile
-     grants. A grant it used only that way, such as push
-     (`aps-environment`), associated domains or an App Group, now has to be
-     in its entitlements file.
-   - Without `keychain-access-groups` of its own, an app with no entitlements
-     file, or one signed with a wildcard profile, saved keychain items to the
-     group `<TEAM>.*` by default; it now saves them to
-     `<TEAM>.<bundle id>`. To keep reading the old items, list
-     `$(AppIdentifierPrefix)*` under `keychain-access-groups` in its
-     entitlements.
-
-   A macOS app with a `provisioning_profile` is also signed as Xcode signs
-   it, which adds `com.apple.application-identifier`, the team identifier
-   and, with a development profile, `com.apple.security.get-task-allow` to
-   its own entitlements (see `entitlements` under [macOS](#macos)).
-7. Split debug info is named as `flutter build --split-debug-info` names it:
-   `<application>.symbols` → `<application>_symbols/app.<platform>-<arch>.symbols`,
-   such as `app.ios-arm64.symbols`. Update a script that uploads it.
-8. Rule authors:
-   - `const_finder` is removed from `flutter_host_tools`,
-     `FlutterHostToolsInfo` and `FlutterSdkInfo`. Icon tree shaking reads the
-     icons the compiler records instead.
-   - Each native library is described in one record. `FlutterInfo`'s
-     `transitive_native_libs`, `native_lib_sources` and `binding_contracts`
-     are replaced by `FlutterInfo.native_libraries`, and
-     `FlutterApplicationInfo.native_libs` by
-     `FlutterApplicationInfo.native_libraries`. Where you read a File from
-     the old fields, read a record's `library`. Its `sources` and `contract`
-     are what `native_lib_sources` and `binding_contracts` held for it. New
-     fields: `package`, the Dart package whose `native_deps` brought it;
-     `link_inputs`, what it was linked from; `dsym`, the dSYM its link made;
-     and `link_inputs_unset_reason`, why the build can't see either. See
-     [Providers](#providers).
-9. With `--apple_generate_dsym`, an Apple app makes a dSYM of each native
-   library it bundles, read from what the library was linked from, and fails
-   when the build can't see that: a library a genrule writes, or a code asset
-   whose `file` is a rule other than a `filegroup` that passes on a library
-   another target links. Name the target that links the library instead, or
-   have the rule that provides it return rules_dart's `DartLinkInputsInfo`
-   (empty `inputs` for a library linked outside the build). A
-   `rust_shared_library` gets the dSYM rustc makes on macOS, and on iOS one
-   that holds its symbol table. See [dSYMs on iOS and macOS](#build-modes).
-10. Engine sources: the `sky_engine` package is the selected SDK's engine's,
-    for analysis and `NOTICES` alike. An engine source of your own must give
-    `//sky_engine:sky_engine`, a `dart_library` of the package with
-    `package_name = "sky_engine"`, and `//sky_engine:LICENSE`, beside its
-    `//sky_engine:pubspec.yaml` (see
-    [Writing an engine source](#writing-an-engine-source)). `flutter_local_engine`
-    and `flutter.checkout` give them.
-11. Android apps wired by hand: `flutter_android_plugin_libs` takes its
-    application as a one-element list, `deps = [":app"]`, in place of the
-    single label `deps = ":app"`. `flutter_android_app` and `flutter_android_aar`
-    pass it for you.
-12. Federated plugins: an application registers and links one
-    implementation of each plugin on each platform, chosen as `flutter build`
-    chooses it, where it used to register every implementation that reached
-    it. An app that reaches two implementations of one plugin on a platform,
-    neither of them in its `deps` and neither the plugin's `default_package`,
-    now fails analysis with `Plugin <name>:<platform> has multiple possible
-    implementations`: add the one you want to the application's `deps`. Two
-    in its `deps` fail with `conflicting direct dependency implementations`:
-    keep one. The native code of an implementation it does not choose is no
-    longer bundled. See [flutter_plugin](#flutter_plugin).
-13. A macOS app ships each code asset in a framework of its own, as
-    `flutter build macos` does: `libfoo.dylib` is
-    `Contents/Frameworks/foo.framework/foo`, under the install name
-    `@rpath/foo.framework/foo`, with its dSYM `foo.framework.dSYM`, and so is
-    a code asset's xcframework in macOS add-to-app (`foo.xcframework`, a
-    framework now). `@Native` bindings find it as before. Code that opens a
-    code asset's library by its file name, `DynamicLibrary.open('libfoo.dylib')`,
-    opens `@rpath/foo.framework/foo` instead. A `native_deps` library still
-    ships as itself.
+1. A `flutter_web_integration_test` with a `bootstrap_js` of its own fails
+   analysis, because the test now has the web engine fetch its fonts from the
+   test's own server (`use_local_fonts`, on by default) and a loader it
+   starts itself can't be told where. Set `use_local_fonts = False` to keep
+   fetching them from Google's font CDN. See
+   [Web integration tests](#web-integration-tests).
+2. On a `flutter.checkout` SDK, a `flutter_web_integration_test` fails
+   analysis unless the checkout has the fallback fonts its engine names
+   (`engine/src/flutter/third_party/google_fonts_for_unit_tests`): the test
+   now serves those fonts itself, by the same `use_local_fonts` default. Run
+   `gclient sync` in the checkout, or set `use_local_fonts = False` on the
+   test.
+3. On a `flutter.custom_engine` or `flutter.custom_sdk` whose engine's list
+   of fallback fonts differs from the Flutter release's, a
+   `flutter_web_integration_test` can fail at the end of its run, naming a
+   font the page asked for. The test serves a release's fonts (its
+   `flutter_version`'s, or the default toolchain's for a
+   `flutter.custom_sdk`) and fails on a request it can't answer, where the
+   engine would draw boxes in place of the glyphs. Set
+   `use_local_fonts = False` on the test to fetch fonts from the CDN as
+   before.
+4. A package that one `flutter_pub.from_lock()` maps with `resolve` while
+   another names it in `build_from_pubspec` or `ignored` fails every Bazel
+   command, naming both locks; the `resolve` target used to win without a
+   word. Map the package the same way in each of your locks. If the other
+   lock is another module's, list the package in your own lock (as a `path`
+   dependency override, say) and map it there: the root's lock decides a
+   `path`, `git` or `sdk` package it lists. See
+   [Several locks in one build](#several-locks-in-one-build).
+5. The `name` of a `flutter.toolchain`, `flutter.checkout`,
+   `flutter.custom_engine` or `flutter.custom_sdk` must be a letter followed
+   by letters, digits and underscores, since it becomes part of repository
+   names: `flutter.custom_engine(name = "my-engine")` fails every Bazel
+   command. Rename it (`my_engine`), in `flutter.use_sdk(name = ...)` too.
+6. rules_flutter now requires rules_dart 0.11.0, so your build gets it even
+   if your `MODULE.bazel` asks for an older one. If your own BUILD or `.bzl`
+   files load rules_dart directly, check [its 0.11.0 release
+   notes](https://github.com/aran/rules_dart/releases/tag/v0.11.0):
+   `fetched_package_metadata.bzl` now loads from `@rules_dart//dart/pub`,
+   and some `pub_lock_package.bzl` exports were removed.
 
 ## Road to 1.0
 
@@ -204,7 +114,7 @@ me so we can collaborate.
 
 ### Requirements
 
-You need Bazel 9.3 or newer. rules_flutter downloads Flutter itself, so you don't install Flutter, and this release builds with Flutter 3.50.0.
+You need Bazel 9.3 or newer. rules_flutter downloads Flutter itself, so you don't install Flutter, and this release builds with Flutter 3.50.1.
 
 What else you need depends on what you build for:
 
@@ -223,7 +133,7 @@ What else you need depends on what you build for:
 bazel_dep(name = "rules_flutter", version = "<latest from registry.bazel.build/modules/rules_flutter>")
 
 flutter = use_extension("@rules_flutter//flutter:extensions.bzl", "flutter")
-flutter.toolchain(flutter_version = "3.50.0")
+flutter.toolchain(flutter_version = "3.50.1")
 
 flutter_pub = use_extension("@rules_flutter//flutter/pub:extensions.bzl", "pub")
 flutter_pub.from_lock(
@@ -233,7 +143,7 @@ flutter_pub.from_lock(
 use_repo(flutter_pub, "deps")
 ```
 
-`flutter.toolchain` pins the Flutter release you build with. Your pin is used exactly. rules_flutter itself asks for 3.50.0, and a module never gets an older Flutter than it asks for, so a lower pin fails and names the module that wants more. You can raise your pin, or set `allow_upgrade_by_dependencies = True` to build with the highest version any module asks for. If you leave `flutter.toolchain` out, that highest version is what you get.
+`flutter.toolchain` pins the Flutter release you build with. Your pin is used exactly, and can be any release rules_flutter supports. Another module you depend on never gets an older Flutter than it asks for, so a pin lower than one of theirs fails and names the module that wants more. You can raise your pin, or set `allow_upgrade_by_dependencies = True` to build with the highest version any module asks for. If you leave `flutter.toolchain` out, you get rules_flutter's default, 3.50.1, or a newer version another module asks for.
 
 `flutter_pub.from_lock` turns your `pubspec.lock` into a repository, here named `deps`, with one target per package: `@deps//:flutter`, `@deps//:flutter_test`, `@deps//:collection`. [Pub packages](#pub-packages) covers it in full. It is a separate extension from `flutter` so that if it rejects your lock, the toolchain still works, and so does `bazel run @rules_flutter//flutter/pub`, which regenerates the lock.
 
@@ -545,7 +455,7 @@ dart_analysis_config(
 )
 ```
 
-`bazel test //...` then fails on any analyzer finding, down to an info. [`e2e/macos_example`](e2e/macos_example/BUILD.bazel) is set up this way. `dart:ui` resolves without anything extra.
+`bazel test //...` then fails on any analyzer finding, down to an info. [`e2e/apps/macos_example`](e2e/apps/macos_example/BUILD.bazel) is set up this way. `dart:ui` resolves without anything extra.
 
 Each target is checked over its own files. For a library, that is its sources. For a `flutter_test`, `flutter_application` or `flutter_application_variant`, it is `main` and `srcs`, whether or not they are under `lib/`. An iOS, macOS, Linux, Windows or web app, and an integration test, check the program they run. An Android app (rules_android's `android_binary`) checks nothing, so its program is checked through its `flutter_application`. `//...` skips a target tagged `manual`; list it in a `dart_analysis_test(targets = [...])` to check it.
 
@@ -585,10 +495,11 @@ Some builds hit bugs in rulesets that rules_flutter depends on. Until a release 
 | A macOS app extension that runs App Intents | rules_apple 5.4.0's `macos_extension` has no `app_intents` attribute | `git_override` rules_apple to a commit with it, as [App extensions](#app-extensions) shows | Fixed by [#3112](https://github.com/bazelbuild/rules_apple/pull/3112); not yet released |
 | An Android build on a Windows host | A few of rules_android's JVMs at once fail with `There is insufficient memory for the Java Runtime Environment to continue` | `rules_android_no_initial_heap.patch` | Not fixed. [#496](https://github.com/bazelbuild/rules_android/pull/496) would let you lower the starting heap per action |
 | An Android build on a Windows host, of an app with about a hundred Android libraries (a few plugins bring that many) | Resource packaging fails with `CreateProcess error=206, The filename or extension is too long` | `rules_android_aapt2_command_length.patch` | Not fixed |
+| An Android build on a Windows host | The APK names its Flutter assets with backslashes (`assets/flutter_assets\kernel_blob.bin`), so the app finds none of them | `rules_android_aapt2_asset_paths.patch`, after `rules_android_aapt2_command_length.patch` | Not fixed |
 | An Android build with [remote execution](#remote-execution) | rules_android's Go tools, when built for the Mac, have a Linux worker run Mac-built `protoc` | `rules_go_go_proto_exec_group.patch` | Not fixed |
 | An iOS or macOS app that links Firebase, with [explicit Clang modules](#explicit-clang-modules-on-macos-and-ios) | Precompiling firebase-ios-sdk's `Firebase` module fails with `'FirebaseCore/FirebaseCore.h' file not found` | Three `swift_deps` target modifications, as [Explicit Clang modules](#explicit-clang-modules-on-macos-and-ios) shows | Not fixed: rules_swift_package_manager builds the dependency as `Package.swift` declares it |
 
-The patches are in [`e2e/android_example/patches/`](e2e/android_example/patches/). Apply each in a `single_version_override` of its module, as [`e2e/android_example/MODULE.bazel`](e2e/android_example/MODULE.bazel) does.
+The patches are in [`e2e/apps/patches/`](e2e/apps/patches/). Apply each in a `single_version_override` of its module, as [`e2e/apps/MODULE.bazel`](e2e/apps/MODULE.bazel) does.
 
 ## Dependencies
 
@@ -818,7 +729,9 @@ flutter_pub.settings(check_direct_dependencies = "error")  # "off", "warning" (t
 
 At `"error"` the message fails every build that uses a hub. The toolchain comes from the other extension, so the `bazel run` fix still works.
 
-Beyond versions, the locks must agree. A package that comes from different sources, registries or digests, from different git commits, or from different `build_from_pubspec` directories always fails. `resolve` applies to the whole build. Only the root module may use `flutter_pub.settings` and `ignore_hooks`. If another module uses them, the build fails.
+Only hosted packages have a version order. If the root's lock lists a package as `git`, `sdk` or `path`, the whole build uses what that lock says, over any other module's lock entry for it and over how that module's `flutter_pub.from_lock()` maps it with `resolve`, `build_from_pubspec` or `ignored`. This works like a root `git_override` taking precedence over a `bazel_dep`, and rules_dart's `pub` decides the same way.
+
+Beyond that, the locks must agree. A package that comes from different sources, registries or digests, from different git commits, or from different `build_from_pubspec` directories always fails, as does one that a lock maps with `resolve` and another names in `build_from_pubspec` or `ignored`, and one that a lock names in `ignored` and another lists from pub.dev, git or the SDK. A Flutter SDK package (an `sdk` entry, such as `flutter_test`) is the SDK's for the whole build, as a `resolve` target is: another lock's entry for it is not fetched. `resolve` applies to the whole build. When another module's lock is in the disagreement, the message names that module; settle it by listing the package in your own lock, as a `path` dependency override say, and mapping it there. Only the root module may use `flutter_pub.settings` and `ignore_hooks`. If another module uses them, the build fails.
 
 ### Plugins' Maven dependencies
 
@@ -903,9 +816,34 @@ flutter_pub.annotation(
 
 The type stays the one the Gradle line declares, and the annotation wins over what rules_flutter reads or recognises. A field the plugin's Gradle build doesn't declare fails its Android build, naming the plugin and the field. An annotation names a package, not a version: a version written there goes stale when the lock moves the package, so update it with each bump.
 
-Only the root module may use `flutter_pub.annotation`, once per package. It fails the build when no lock lists the package, or when the package isn't a plugin with Android sources whose library rules_flutter generates.
+Only the root module may use `flutter_pub.annotation`, once per package. It fails the build when no lock lists the package, or, for `android_deps` and `build_config_fields`, when the package isn't a plugin with Android sources whose library rules_flutter generates.
 
 A plugin that needs more than dependencies can have an overlay instead (see [Packages with build hooks](#packages-with-build-hooks)). That is a `BUILD.bazel.tpl` for the package, and an `android/BUILD.bazel.tpl` that declares its Android library with the `@rules_flutter_maven` labels it needs. The `android/` template is used only beside the top-level one, and the top-level template's `flutter_plugin` must list that library in `exports`, as above, for an app to link it.
+
+#### Replacing a plugin's library on one platform
+
+When rules_flutter can't generate a plugin's native library for a platform, or you need it built differently, the root module can give that platform a library of its own. The annotation's `android_library`, `ios_library`, `macos_library`, `linux_library` and `windows_library` each take a label, and each replaces that platform's library of that one plugin:
+
+```starlark
+flutter_pub.annotation(
+    package = "some_plugin",
+    android_library = "//third_party/some_plugin:android",
+    macos_library = "//third_party/some_plugin:macos",
+)
+```
+
+The rest of the plugin is still generated: its Dart code, its other platforms' libraries, and its registration, which comes from its pubspec as before (`pluginClass`, `dartPluginClass`, `ffiPlugin`, the Android `package`). This works like `crate.annotation(override_target_lib = ...)` in rules_rust. Each target must be visible to the package's repository (`//visibility:public`) and be the kind that platform takes:
+
+| Attribute | Target |
+|---|---|
+| `android_library` | A `flutter_android_plugin_library`, whose `flutter_engine` is a `flutter_android_engine(neverlink = True)`, as for a plugin in your workspace. Any Android library (`android_library`, `kt_android_library`) will do. |
+| `ios_library`, `macos_library` | A `flutter_apple_plugin_library` (`platform = "ios"`, `"macos"` or `"darwin"`) whose `module_name` is the package's name. The plugin registrant imports that module. |
+| `linux_library` | A `flutter_linux_plugin_library`. |
+| `windows_library` | A `flutter_windows_plugin_library`. |
+
+The replacement takes the generated library's place everywhere: an app for that platform links it, an iOS or macOS add-to-app build makes the plugin's framework from it, and `flutter_android_aar` publishes the Android one as the plugin's AAR, under the `group` of its Gradle build. The plugin's privacy manifests are still bundled. An Android replacement brings its own dependencies. rules_flutter doesn't read the plugin's Gradle dependencies for it, so `<app>_maven_artifacts` lists none for the plugin, and its AAR's POM names only the embedding, as for a plugin in your workspace.
+
+The build fails, naming the package and the attribute, for an attribute whose platform the plugin's pubspec doesn't list under `flutter.plugin.platforms`, for a package that isn't a plugin, for a package with a plugin overlay (the overlay builds the whole package; put the library there), and for `android_library` together with `android_deps` or `build_config_fields`, which add to the generated library. A build for the platform also fails, at analysis, when the target is the wrong kind, or when an iOS or macOS library's module isn't the one the registrant imports. `e2e/packages/plugin_example`'s `replaced_plugin` replaces its Android, iOS, macOS and Linux libraries this way.
 
 #### Versions Gradle would align
 
@@ -925,14 +863,10 @@ Building a `flutter_android_app` checks what it links. When two jars define a cl
 
 Two differing jars can both be fine, as when either copy of an interface works, or an app shadows a library's class on purpose. Build with `--@rules_flutter//flutter:allow_duplicate_classes` to let them through, the equivalent of the Android Gradle plugin's `android.enableDuplicateClassesCheck=false`. The deploy jar then keeps the first copy.
 
-The build also fails when one Maven library (`group:artifact`) reaches the app from two rules_jvm_external repositories, `@rules_flutter_maven` and another, since each resolves its versions on its own. The message names both targets. Depend on the `@rules_flutter_maven` one. If the other is a target of another module's repository, which you can't edit, send that repository's copy to ours from your root module:
+The build also fails when one Maven library (`group:artifact`) reaches the app from two rules_jvm_external repositories, `@rules_flutter_maven` and another, since each resolves its versions on its own. The message names both targets. Depend on the `@rules_flutter_maven` one. If the other is a target of another module's repository, which you can't edit, send that repository's copy to ours from your root module. The message ends with one ready-to-paste line for every such library, sorted:
 
 ```starlark
-maven.override(
-    name = "<its repository>",
-    coordinates = "<group:artifact>",
-    target = "@rules_flutter_maven//:<target>",
-)
+maven.override(name = "<its repository>", coordinates = "<group:artifact>", target = "@rules_flutter_maven//:<target>")
 ```
 
 #### Exact version ranges
@@ -972,7 +906,7 @@ maven.artifact(
 )
 ```
 
-Use the version your lock already resolves for `datastore-preferences`. The AAR you list provides the classes `firebase-common` needs. `e2e/plugin_example` builds a Firebase app this way.
+Use the version your lock already resolves for `datastore-preferences`. The AAR you list provides the classes `firebase-common` needs. `e2e/packages/plugin_example` builds a Firebase app this way.
 
 #### Permissions in plugin manifests
 
@@ -987,13 +921,13 @@ A plugin's C++ sources are compiled into your Linux or Windows app, so the app m
 - A list variable (`${wmf_libs}`) is read when the file sets it once, outside any block, to literal values before the call, as in `set(wmf_libs mf.lib mfplat.lib)`. Its values are then read as above.
 - Anything else needs CMake to evaluate it: any other variable, a generator expression, an imported target such as `PkgConfig::LIBSECRET`, a target the plugin defines or fetches, a path, a linker flag, or a call inside an `if()` or `foreach()` block.
 
-If a plugin has something of the last kind, its Windows or Linux app fails to build, listing each line and its package. Other platforms are unaffected. To build it, supply a plugin overlay with `flutter_pub.plugin_overlays` (see [Packages with build hooks](#packages-with-build-hooks)): a `BUILD.bazel.tpl` for the package that declares its `flutter_windows_plugin_library` or `flutter_linux_plugin_library`, with the flags its sources need in `linkopts`.
+If a plugin has something of the last kind, its Windows or Linux app fails to build, listing each line and its package. Other platforms are unaffected. To build it, give it a `flutter_windows_plugin_library` or `flutter_linux_plugin_library` of your own, with the flags its sources need in `linkopts`, with `flutter_pub.annotation(windows_library = ...)` or `linux_library` (see [Replacing a plugin's library on one platform](#replacing-a-plugins-library-on-one-platform)). A plugin overlay with `flutter_pub.plugin_overlays` (see [Packages with build hooks](#packages-with-build-hooks)) can declare the same library in a `BUILD.bazel.tpl` for the package.
 
 ### Plugins' Java and Kotlin level
 
 A plugin's Android sources compile at the Java level its `android/build.gradle(.kts)` declares, as under Gradle: `compileOptions { targetCompatibility = JavaVersion.VERSION_17 }`, else Kotlin's `jvmTarget`, else the version of a Java toolchain (`kotlin { jvmToolchain(17) }`), else Java 11, the default of the Android Gradle plugin 9 that Flutter's templates use. `flutter create`'s plugin template declares 17. One level covers the plugin's Java and its Kotlin, and a level below 8 compiles at 8.
 
-The level may be written as a variable the script, or a script of the package it applies (`apply from: "config.gradle"`), sets. When rules_flutter can't read a value that could decide the level (one held in `rootProject.ext`, say, which the app's Gradle build sets), an Android app that links the plugin fails to build, naming the package, the file and the line. So does one whose script declares no level it can read and applies a script it can't read, which could. Other platforms are unaffected. To build it, supply a plugin overlay with `flutter_pub.plugin_overlays` (see [Packages with build hooks](#packages-with-build-hooks)) whose `android/BUILD.bazel.tpl` sets the level as the `jvm_target` of a `kt_kotlinc_options` its `kt_android_library` takes as `kotlinc_opts`, as rules_flutter's bundled overlay for `package:jni` does.
+The level may be written as a variable the script, or a script of the package it applies (`apply from: "config.gradle"`), sets. When rules_flutter can't read a value that could decide the level (one held in `rootProject.ext`, say, which the app's Gradle build sets), an Android app that links the plugin fails to build, naming the package, the file and the line. So does one whose script declares no level it can read and applies a script it can't read, which could. Other platforms are unaffected. To build it, give it an Android library of your own that compiles at the right level, with `flutter_pub.annotation(android_library = ...)` (see [Replacing a plugin's library on one platform](#replacing-a-plugins-library-on-one-platform)), or supply a plugin overlay with `flutter_pub.plugin_overlays` (see [Packages with build hooks](#packages-with-build-hooks)) whose `android/BUILD.bazel.tpl` sets the level as the `jvm_target` of a `kt_kotlinc_options` its `kt_android_library` takes as `kotlinc_opts`, as rules_flutter's bundled overlay for `package:jni` does.
 
 ### Plugins whose own build makes a native library
 
@@ -1012,7 +946,9 @@ To build the app, build the library with Bazel: a `rust_shared_library` from rul
 - A plugin overlay (`flutter_pub.plugin_overlays`): a `BUILD.bazel.tpl` for the package whose `flutter_plugin` lists the library. rules_flutter's bundled overlay for `package:jni`, in `flutter/ext/jni/`, does this.
 - A `flutter_plugin` of your own, which `flutter_pub.from_lock(resolve = {"<package>": "//your:target"})` puts in place of the package (see [Packages in your workspace](#packages-in-your-workspace-path-dependencies-forks)).
 
-An iOS or macOS plugin built from its podspec (one with no `Package.swift` for that platform) can also need what CocoaPods adds to its build, which rules_flutter drops: the pods it depends on (`s.dependency`, except `Flutter`, `FlutterMacOS` and plugins its pubspec depends on), the frameworks and libraries it vendors (`vendored_frameworks`, `vendored_libraries`), and the preprocessor defines of its xcconfig (`GCC_PREPROCESSOR_DEFINITIONS`). The build for that platform fails at analysis, naming the package and each line. Give the package an overlay whose `flutter_apple_plugin_library` builds it with them: the pods and frameworks as Bazel targets in `deps`, the defines in `copts`.
+Where the library can instead be one the app links as the plugin's own (an Android library with the JNI library it loads, say, an Apple library whose symbols Dart finds in the process, or a Linux or Windows library the app links where Dart doesn't open it by name), replace that platform's library alone and keep the rest of the plugin generated: see [Replacing a plugin's library on one platform](#replacing-a-plugins-library-on-one-platform).
+
+An iOS or macOS plugin built from its podspec (one with no `Package.swift` for that platform) can also need what CocoaPods adds to its build, which rules_flutter drops: the pods it depends on (`s.dependency`, except `Flutter`, `FlutterMacOS` and plugins its pubspec depends on), the frameworks and libraries it vendors (`vendored_frameworks`, `vendored_libraries`), and the preprocessor defines of its xcconfig (`GCC_PREPROCESSOR_DEFINITIONS`). The build for that platform fails at analysis, naming the package and each line. Give the package a `flutter_apple_plugin_library` that builds it with them, the pods and frameworks as Bazel targets in `deps` and the defines in `copts`, with `flutter_pub.annotation(ios_library = ...)` or `macos_library` (see [Replacing a plugin's library on one platform](#replacing-a-plugins-library-on-one-platform)), or in an overlay.
 
 ### Apple plugins built from their Package.swift
 
@@ -1034,7 +970,7 @@ C-family sources are compiled with Clang's module autolinking on, as Xcode compi
 
 Only an iOS or macOS build reads the manifests, and it needs Xcode to do so, as any Apple build does. Other platforms and other hosts never evaluate a manifest.
 
-Some manifests can't be built this way. An iOS or macOS app that links such a plugin fails at analysis, saying why. The cases are a library product of several targets none of which is named after the plugin (Flutter imports the module of that name), a binary target, or a setting rules_flutter doesn't apply. Other platforms are unaffected. Give such a plugin an overlay (`flutter_pub.plugin_overlays`) whose `flutter_apple_plugin_library` builds it.
+Some manifests can't be built this way. An iOS or macOS app that links such a plugin fails at analysis, saying why. The cases are a library product of several targets none of which is named after the plugin (Flutter imports the module of that name), a binary target, or a setting rules_flutter doesn't apply. Other platforms are unaffected. Give such a plugin a `flutter_apple_plugin_library` that builds it, with `flutter_pub.annotation(ios_library = ...)` or `macos_library` (see [Replacing a plugin's library on one platform](#replacing-a-plugins-library-on-one-platform)), or an overlay (`flutter_pub.plugin_overlays`) that does.
 
 #### Swift packages a plugin depends on
 
@@ -1123,7 +1059,7 @@ An iOS or macOS app that links such a plugin fails at analysis when something is
 - a pin the plugin's `Package.swift` doesn't accept (`firebase-ios-sdk exact 13.1.1; pins 13.2.0`), with the line that asks for what it requires;
 - a pinned package you didn't hand to rules_flutter, with the `inject_repo` line.
 
-After a change to `pubspec.lock` that changes a plugin's Swift dependencies, run `@deps//swift:packages` again, change `Package.swift` to match and run `bazel run @swift_package//:update`. Each package is fetched only when an iOS or macOS build needs it. rules_swift_package_manager's own settings, such as `swift_deps.configure_package` and its target modifications, go in your `MODULE.bazel` as its documentation describes. Firebase needs one under explicit Clang modules (see [Explicit Clang modules on macOS and iOS](#explicit-clang-modules-on-macos-and-ios)). [`e2e/ios_example`](e2e/ios_example/MODULE.bazel) is a worked example, with Swift code of its own on FirebaseCore beside the FlutterFire plugin.
+After a change to `pubspec.lock` that changes a plugin's Swift dependencies, run `@deps//swift:packages` again, change `Package.swift` to match and run `bazel run @swift_package//:update`. Each package is fetched only when an iOS or macOS build needs it. rules_swift_package_manager's own settings, such as `swift_deps.configure_package` and its target modifications, go in your `MODULE.bazel` as its documentation describes. Firebase needs one under explicit Clang modules (see [Explicit Clang modules on macOS and iOS](#explicit-clang-modules-on-macos-and-ios)). [`e2e/apps/ios_example`](e2e/apps/MODULE.bazel) is a worked example, with Swift code of its own on FirebaseCore beside the FlutterFire plugin.
 
 #### Plugins whose Package.swift reads the app
 
@@ -1189,11 +1125,11 @@ dart_package_metadata(
 
 Every application that reaches the package bundles each asset at `flutter_assets/packages/<package>/<name>` and lists it in `AssetManifest`, as `flutter build` bundles a hook's data asset. So `rootBundle.load('packages/glyphs/glyphs/index.json')` reads it. The application's own package counts too, whether or not a library in its `deps` names the declaration. Web builds bundle them as well, under the bundle's `assets/`.
 
-A debug build runs no hooks and ships every declared asset. In a release or profile build, native or web, a package with a link hook receives its declared assets and ships only those the hook emits (see [Link hooks](#link-hooks)). `e2e/package_assets/own_assets` loads one in a running app.
+A debug build runs no hooks and ships every declared asset. In a release or profile build, native or web, a package with a link hook receives its declared assets and ships only those the hook emits (see [Link hooks](#link-hooks)). `e2e/packages/package_assets/own_assets` loads one in a running app.
 
 ### Link hooks
 
-A package can choose what it ships from how the app uses it, as with `flutter build`. Mark a `final class` with `@RecordUse()` from `package:meta` (1.19 or later). Then write a `hook/link.dart` that reads the recorded uses with `package:record_use` and emits data assets with `package:data_assets`. The hook may import pure Dart from its own package's `lib/`, but not Flutter. This is [`e2e/package_assets`](e2e/package_assets), where the hook ships only the glyphs the app constructs:
+A package can choose what it ships from how the app uses it, as with `flutter build`. Mark a `final class` with `@RecordUse()` from `package:meta` (1.19 or later). Then write a `hook/link.dart` that reads the recorded uses with `package:record_use` and emits data assets with `package:data_assets`. The hook may import pure Dart from its own package's `lib/`, but not Flutter. This is [`e2e/packages/package_assets`](e2e/packages/package_assets), where the hook ships only the glyphs the app constructs:
 
 ```starlark
 # glyphs/BUILD.bazel
@@ -1255,7 +1191,7 @@ flutter_application(
 
 What a library loads at run time is bundled beside it, as a native build that links it installs it: the libraries a `cc_shared_library` names in `dynamic_deps`, theirs in turn, and a prebuilt shared library (a `cc_import`) its `deps` link against. So `native_deps` needs only the libraries your Dart code opens. A library one of them links by another route, such as a `linkopts` flag, is not found this way: name it in `native_deps` too.
 
-You can instead bind with `@Native(assetId: ...)` and let the Dart VM find the library. Declare it as a code asset with rules_dart's `dart_code_asset`, and name it in the `code_assets` of the package's `dart_package_metadata`, as a pub package's build hook would supply it. Every program that depends on the package then bundles the library, wrapped in a framework of its own on iOS and macOS (`libfoo.dylib` as `foo.framework/foo`, as `flutter build` wraps it) and under its file name elsewhere, and maps the id to it. An application maps it in `flutter_assets/NativeAssetsManifest.json`, which the engine reads at startup, as `flutter build` ships it. [`e2e/ffi_example`](e2e/ffi_example/BUILD.bazel) shows both styles side by side.
+You can instead bind with `@Native(assetId: ...)` and let the Dart VM find the library. Declare it as a code asset with rules_dart's `dart_code_asset`, and name it in the `code_assets` of the package's `dart_package_metadata`, as a pub package's build hook would supply it. Every program that depends on the package then bundles the library, wrapped in a framework of its own on iOS and macOS (`libfoo.dylib` as `foo.framework/foo`, as `flutter build` wraps it) and under its file name elsewhere, and maps the id to it. An application maps it in `flutter_assets/NativeAssetsManifest.json`, which the engine reads at startup, as `flutter build` ships it. [`e2e/packages/ffi_example`](e2e/packages/ffi_example/BUILD.bazel) shows both styles side by side.
 
 #### Choosing the library that serves an asset id
 
@@ -1368,7 +1304,7 @@ A restart (`R`) is still the reset. If any patch is live, or the rebuilt bundle 
 
 Patches reach apps on macOS, the iOS simulator, iOS devices and Android. On Linux, Windows and the web, a native edit is reported as stale until you restart.
 
-What a `hot_patch` target builds, and what the library exports, is a small contract, documented on the attribute in `flutter/private/flutter_native_library.bzl`. [`e2e/ffi_example`](e2e/ffi_example/BUILD.bazel) implements it by hand for a C library, in `native/mul_hot_patch.c` and `tools/c_patch_tool.dart`. Its `live 3 × 4` line changes on screen when you edit `native/mul.c` and press `r`.
+What a `hot_patch` target builds, and what the library exports, is a small contract, documented on the attribute in `flutter/private/flutter_native_library.bzl`. [`e2e/packages/ffi_example`](e2e/packages/ffi_example/BUILD.bazel) implements it by hand for a C library, in `native/mul_hot_patch.c` and `tools/c_patch_tool.dart`. Its `live 3 × 4` line changes on screen when you edit `native/mul.c` and press `r`.
 
 On the web the same wrapper goes in `flutter_web_bundle`'s `native_modules`, which both serves the `.wasm` module and declares it. The page instantiates the module once, and a hot reload doesn't re-run `main()`, so a native edit is stale there too. A web hot restart does re-run `main()`, so it fetches the module again, with no relaunch.
 
@@ -1417,7 +1353,7 @@ On iOS and macOS each key takes at most four numbers and 18 characters. On Windo
 
 A value the platform can't use fails the build and says what the platform accepts. `flutter build` would change it without telling you: `0` becomes `1` on Android, `1.0-beta` becomes `1.0.0` on iOS, and a build number of `1.2` becomes `0` on Windows.
 
-`flutter_android_app`, `flutter_ios_app`, `flutter_macos_app` and `flutter_windows_app` also take `build_name` and `build_number`. These must match the application's, or the build fails: the bundle would report one version and the program another. [`e2e/ios_example`](e2e/ios_example/BUILD.bazel) sets the same values on both.
+`flutter_android_app`, `flutter_ios_app`, `flutter_macos_app` and `flutter_windows_app` also take `build_name` and `build_number`. These must match the application's, or the build fails: the bundle would report one version and the program another. [`e2e/apps/ios_example`](e2e/apps/ios_example/BUILD.bazel) sets the same values on both.
 
 For a version that changes with every build, such as a CI build number or a TestFlight upload's, pass it on the command line, as you would to `flutter build`:
 
@@ -1464,7 +1400,7 @@ With `flutter build`, a flavor is a flag, backed by Gradle product flavors and X
 flutter run --flavor paid
 ```
 
-Here a flavor is a target. Give a `flutter_application` a `flavor`, declare one application per flavor, and put the platform targets of each beside it. This mirrors [`e2e/integration_test`](e2e/integration_test/BUILD.bazel):
+Here a flavor is a target. Give a `flutter_application` a `flavor`, declare one application per flavor, and put the platform targets of each beside it. This mirrors [`e2e/apps/integration_test`](e2e/apps/integration_test/BUILD.bazel):
 
 ```starlark
 dart_package_metadata(
@@ -1556,7 +1492,7 @@ Other arguments, such as `extensions` and `app_intents`, pass through to rules_a
 <details>
 <summary>Composable rules</summary>
 
-These are the pieces the macro assembles. This mirrors the Bazel-generated runner in [`e2e/macos_example`](e2e/macos_example/BUILD.bazel), which needs no `macos/Runner/`.
+These are the pieces the macro assembles. This mirrors the Bazel-generated runner in [`e2e/apps/macos_example`](e2e/apps/macos_example/BUILD.bazel), which needs no `macos/Runner/`.
 
 Give the app its version with a `flutter_apple_bundle_version` of the same `application`, which takes the version the program reports. rules_flutter doesn't see the `version` of a `macos_application` you write, so it can't check one that says otherwise. The generated `Info.plist` leaves the version keys to `version`, as `flutter create`'s does, and without one rules_apple fails on `$(FLUTTER_BUILD_NAME)`.
 
@@ -1663,7 +1599,7 @@ The simulator runs an unsigned app, but APIs behind some entitlements, App Group
 | `info_plist` | Used in place of `ios/Runner/Info.plist`. Keep `UISceneDelegateClassName` as `$(PRODUCT_MODULE_NAME).SceneDelegate`, as `flutter create` writes it: the runner's module is named after the target, so `Runner.SceneDelegate` isn't found. |
 | `build_name`, `build_number`, `version` | See [App version](#app-version). |
 | `launch_storyboard` | Used in place of `ios/Runner/Base.lproj/LaunchScreen.storyboard`. |
-| `entitlements` | Used in place of `ios/Runner/Runner.entitlements`, which the macro uses if it exists. `flutter create` writes none, and an app without one is fine. `False` ships none of the app's own even if the file exists (see [Running on an iOS device](#running-on-an-ios-device)). A signed app is signed with the entitlements Xcode gives it: its own, its `application-identifier` (the profile's prefix and the bundle id), and the profile's `com.apple.developer.team-identifier`, `beta-reports-active` and `get-task-allow` where the profile grants them. Nothing else the profile grants is added, so a capability the app uses, such as push or associated domains, has to be in its entitlements. See [Migrating from 0.1.0](#migrating-from-010) for keychain items saved before this. |
+| `entitlements` | Used in place of `ios/Runner/Runner.entitlements`, which the macro uses if it exists. `flutter create` writes none, and an app without one is fine. `False` ships none of the app's own even if the file exists (see [Running on an iOS device](#running-on-an-ios-device)). A signed app is signed with the entitlements Xcode gives it: its own, its `application-identifier` (the profile's prefix and the bundle id), and the profile's `com.apple.developer.team-identifier`, `beta-reports-active` and `get-task-allow` where the profile grants them. Nothing else the profile grants is added, so a capability the app uses, such as push or associated domains, has to be in its entitlements. |
 | `additional_entitlements` | Entitlement files merged into the app's, in every mode. With no `Runner.entitlements`, they are the app's entitlements. See [Release builds and permissions](#release-builds-and-permissions). |
 | `provisioning_profile` | The profile a device build is signed with, usually a `local_provisioning_profile` target. Required for a device build, unused by a simulator build, so a `select()` may give `None` for the simulator. |
 | `app_icons` | Defaults to the `AppIcon.appiconset` in `ios/Runner/Assets.xcassets`. See [App icons](#app-icons). |
@@ -1676,7 +1612,7 @@ Debug and profile builds add `NSBonjourServices` and `NSLocalNetworkUsageDescrip
 <details>
 <summary>Composable rules</summary>
 
-These are the pieces the macro assembles. This mirrors the Bazel-generated runner in [`e2e/ios_example`](e2e/ios_example/BUILD.bazel), which needs no `ios/Runner/`.
+These are the pieces the macro assembles. This mirrors the Bazel-generated runner in [`e2e/apps/ios_example`](e2e/apps/ios_example/BUILD.bazel), which needs no `ios/Runner/`.
 
 As on macOS, give the app its version with a `flutter_apple_bundle_version` of the same `application`: rules_flutter can't check the `version` of an `ios_application` you write.
 
@@ -1799,7 +1735,7 @@ Put only the `local_provisioning_profile` in the git-ignored package, because it
 
 Without `provisioning_profile`, a device build fails during analysis. That holds for a build you don't sign as well (see "Signing later" below), because the bundle's `embedded.mobileprovision`, and the identifiers its entitlements are signed with, come from the profile.
 
-`flutter_ios_app` is `manual` by default, so `bazel build //...` on a fresh clone doesn't load the missing `//device` package. `bazel query 'deps(//...)'` still follows the label into it. If you want that query to work on a fresh clone, point `provisioning_profile` at a `label_flag` whose default target fails with the setup steps, and set the flag to `//device:profile` in `.bazelrc.user`. [`e2e/ios_example`](e2e/ios_example/BUILD.bazel) does this.
+`flutter_ios_app` is `manual` by default, so `bazel build //...` on a fresh clone doesn't load the missing `//device` package. `bazel query 'deps(//...)'` still follows the label into it. If you want that query to work on a fresh clone, point `provisioning_profile` at a `label_flag` whose default target fails with the setup steps, and set the flag to `//device:profile` in `.bazelrc.user`. [`e2e/apps/ios_example`](e2e/apps/ios_example/BUILD.bazel) does this.
 
 **Running it.** `-d ios` runs on the attached device, and `-d ios:<id>` on a particular one. [`flutter_bazel devices`](#choosing-a-device) lists each device with its id. The tool builds the app for the device with `-c dbg`:
 
@@ -1899,7 +1835,7 @@ flutter_macos_app(
 )
 ```
 
-[`e2e/macos_example`](e2e/macos_example/BUILD.bazel) and [`e2e/ios_example`](e2e/ios_example/BUILD.bazel) each build such an app, and check that the bundle's metadata names the intent and the binary links it.
+[`e2e/apps/macos_example`](e2e/apps/macos_example/BUILD.bazel) and [`e2e/apps/ios_example`](e2e/apps/ios_example/BUILD.bazel) each build such an app, and check that the bundle's metadata names the intent and the binary links it.
 
 When `appintentsmetadataprocessor` fails on a schema validation error, rules_apple's wrapper reports `version.json.sorted: No such file or directory` and hides the processor's own message. Run the processor by hand to read it.
 
@@ -1952,7 +1888,7 @@ What an extension needs:
 - **The app's version.** rules_apple gives an extension no version unless you pass one, and the system expects an extension's version to match its app's. Declare the version once and pass it as the `version` of the app and of each extension. `flutter_apple_bundle_version`, from `flutter:ios.bzl` or `flutter:macos.bzl`, takes the version of the `application` you give it, so the bundles and `appBuildName` agree. rules_apple's `apple_bundle_version` works too, if it gives the application's version: the app's build fails on any other.
 - **A bundle id under the app's**, such as `com.example.myapp.widgets`.
 - **An Info.plist with the bundle keys.** Besides `NSExtension` and its `NSExtensionPointIdentifier`, give `CFBundleName` (`$(PRODUCT_NAME)`), `CFBundleExecutable` (`$(EXECUTABLE_NAME)`), `CFBundleIdentifier` (`$(PRODUCT_BUNDLE_IDENTIFIER)`) and a `CFBundlePackageType` of `XPC!`. Without them the simulator refuses to install the app.
-- **Its App Intents.** A control's button, an interactive widget and a configurable widget each run an App Intent in the extension, so give the library to the extension's `app_intents` as well as its `deps`. rules_apple 5.4.0's `macos_extension` has no `app_intents` attribute; its main branch has it, and no release does yet. Until one does, pin rules_apple to a commit that has it in your own `MODULE.bazel`, as [`e2e/macos_example/MODULE.bazel`](e2e/macos_example/MODULE.bazel) does, and drop the pin once you depend on a release with it. It doesn't come with rules_flutter, because only the root module's overrides apply:
+- **Its App Intents.** A control's button, an interactive widget and a configurable widget each run an App Intent in the extension, so give the library to the extension's `app_intents` as well as its `deps`. rules_apple 5.4.0's `macos_extension` has no `app_intents` attribute; its main branch has it, and no release does yet. Until one does, pin rules_apple to a commit that has it in your own `MODULE.bazel`, as [`e2e/apps/MODULE.bazel`](e2e/apps/MODULE.bazel) does, and drop the pin once you depend on a release with it. It doesn't come with rules_flutter, because only the root module's overrides apply:
 
   ```starlark
   git_override(
@@ -1971,16 +1907,16 @@ An extension can have a higher `minimum_os_version` than its app. Each bundle re
 On a device, and on macOS, the group depends on how each bundle is signed:
 
 - A profile grants an App Group only if it was made for an explicit App ID that has the group. So an iOS device build with a group needs an App ID and a profile for the app and for each extension, registered in the developer portal.
-- The team wildcard profile, `iOS Team Provisioning Profile: *`, covers any bundle id but grants no App Group, and a device build that asks for an entitlement its profile lacks fails. [`e2e/ios_example`](e2e/ios_example/BUILD.bazel)'s device variant, `:app_extensions_device`, is signed with the wildcard, and leaves the group out of the app and its extensions for that reason.
+- The team wildcard profile, `iOS Team Provisioning Profile: *`, covers any bundle id but grants no App Group, and a device build that asks for an entitlement its profile lacks fails. [`e2e/apps/ios_example`](e2e/apps/ios_example/BUILD.bazel)'s device variant, `:app_extensions_device`, is signed with the wildcard, and leaves the group out of the app and its extensions for that reason.
 - On macOS, a `group.` identifier needs a profile that lists the group. A team-prefixed one, `<TEAM ID>.name`, needs only a signature from that team, which the wildcard `Mac Team Provisioning Profile: *` gives. An app signed ad hoc gets neither: it builds and its extensions register, but writes into the group container are refused.
 
 **Signing extensions.** rules_apple signs each extension as its own target, so the app's `provisioning_profile` doesn't reach its extensions. Give each extension its own `provisioning_profile`. On macOS, an extension without one is signed with the build's `--@rules_apple//apple/build_settings:signing_certificate_name`, or ad hoc if that isn't set. Then it has no team, and loses its App Group even inside a team-signed app. `codesign --verify --deep --strict` passes on such an app, so it doesn't catch a missing profile. Compare `TeamIdentifier` across the bundles instead.
 
 A macOS `local_provisioning_profile` needs `profile_extension = ".provisionprofile"`. Without it, rules_apple looks for a `.mobileprovision`.
 
-[`e2e/macos_example`](e2e/macos_example/BUILD.bazel)'s `:app_extensions_team` shows the team-prefixed group working. The app and each extension are signed with the Mac wildcard, and the app writes into its group container, which `:verify_macos_team_signing_test` checks. Because the group carries the team id, its profile and entitlements file live in a git-ignored `//device` package made from `device.example/`. The app reaches them through the `//:device_profile` and `//:device_app_group` flags, which `.bazelrc.user` sets to `//device:profile` and `//device:AppGroup.entitlements`.
+[`e2e/apps/macos_example`](e2e/apps/macos_example/BUILD.bazel)'s `:app_extensions_team` shows the team-prefixed group working. The app and each extension are signed with the Mac wildcard, and the app writes into its group container, which `:verify_macos_team_signing_test` checks. Because the group carries the team id, its profile and entitlements file live in a git-ignored `//device` package made from `device.example/`. The app reaches them through the `//:device_profile` and `//:device_app_group` flags, which `.bazelrc.user` sets to `//device:profile` and `//device:AppGroup.entitlements`.
 
-`e2e/ios_example` and `e2e/macos_example` each build an app with a widget extension, holding a widget and a control, and a share extension. They check where each extension lands, what each declares, and that all of them share one App Group.
+`e2e/apps/ios_example` and `e2e/apps/macos_example` each build an app with a widget extension, holding a widget and a control, and a share extension. They check where each extension lands, what each declares, and that all of them share one App Group.
 
 ### Android
 
@@ -2204,7 +2140,9 @@ rules_android 0.8.1 starts its tool JVMs with an initial heap as large as their 
 
 rules_android 0.8.1 also puts an `-A` (assets) and an `-R` (compiled resources) argument on the `aapt2 link` command line for every library the app links. With about a hundred libraries, which a few plugins bring, that passes Windows' limit of 32,767 characters, and resource packaging fails with `CreateProcess error=206, The filename or extension is too long`.
 
-Apply `rules_android_no_initial_heap.patch` and `rules_android_aapt2_command_length.patch`, as [Fixes to other rulesets](#fixes-to-other-rulesets) says. The first keeps each heap cap and drops only the initial sizes. The second writes the `-R` list to a file once it is long, and leaves out asset directories that hold nothing to package. macOS and Linux build without them.
+aapt2, which packages an APK's assets, names a file in a subdirectory of an assets directory with a backslash on Windows: `assets/flutter_assets\kernel_blob.bin` rather than `assets/flutter_assets/kernel_blob.bin`. Android looks assets up by `/`-separated paths, so the app finds none of its Flutter assets: a debug app has no Dart program to run, and a release app has no fonts, images or shaders.
+
+Apply `rules_android_no_initial_heap.patch`, `rules_android_aapt2_command_length.patch` and `rules_android_aapt2_asset_paths.patch`, in that order, as [Fixes to other rulesets](#fixes-to-other-rulesets) says. The first keeps each heap cap and drops only the initial sizes. The second writes the `-R` list to a file once it is long, and leaves out asset directories that hold nothing to package. The third makes every path in the APK `/`-separated. macOS and Linux build without them.
 
 #### Choosing ABIs
 
@@ -2279,7 +2217,7 @@ rules_jvm_external merges your artifacts with rules_flutter's into the one resol
 - `known_contributing_modules` lists the other modules whose artifacts join yours. Without it, rules_jvm_external prints a notice naming them each time it evaluates the extension. With it, only the listed modules contribute, so a module you add later that declares artifacts for `rules_flutter_maven` has to be added to the list.
 - `repositories` replaces the default, which is Maven Central alone and lacks the androidx artifacts.
 
-Run `REPIN=1 bazel run @rules_flutter_maven//:pin` again after you change the artifacts or bump rules_flutter. The build fails until you do. rules_android's own tools resolve in its own repository, `@rules_android_maven`, with the lock it ships, and need nothing from you. [`e2e/plugin_example/MODULE.bazel`](e2e/plugin_example/MODULE.bazel) is a worked example for plugins, and [`e2e/android_example/MODULE.bazel`](e2e/android_example/MODULE.bazel) for an app's own Kotlin code.
+Run `REPIN=1 bazel run @rules_flutter_maven//:pin` again after you change the artifacts or bump rules_flutter. The build fails until you do. rules_android's own tools resolve in its own repository, `@rules_android_maven`, with the lock it ships, and need nothing from you. [`e2e/packages/MODULE.bazel`](e2e/packages/MODULE.bazel) is a worked example for plugins, and [`e2e/apps/MODULE.bazel`](e2e/apps/MODULE.bazel) for an app's own Kotlin code.
 
 #### Core library desugaring
 
@@ -2312,6 +2250,18 @@ For arm64-v8a and x86_64, the build checks the native libraries the application 
 An app that doesn't need 16 KB support can turn both checks off with `--@rules_flutter//flutter:allow_4kb_aligned_native_libraries`. That is an app that runs only on 4 KB devices, or one that sets `android:pageSizeCompat` for Android 16's page size compatibility mode.
 
 `--norun_validations` skips the check of the plugins' libraries and not that of the application's own (`libapp.so`, `native_deps` and code assets). Those are checked as a step of packaging them, so that the check runs only where an APK takes them, and not again for the copy `android_binary` builds for its assets. Use the flag above to turn it off.
+
+#### Debug APK size
+
+A `-c dbg` APK carries the app's Dart program as `kernel_blob.bin`, `isolate_snapshot_data` and `vm_snapshot_data` in `flutter_assets/`, and stores them uncompressed. The kernel is 80 MB or more, and deflating it is nearly all of the ten seconds rules_android's resource packaging takes after a one-line Dart edit; stored, the step takes about a second. The price is a larger APK: the example app's grows from 85 MB to 151 MB, and an install, which pushes the whole APK, moves that much more.
+
+Where the APK's size matters more than the edit loop, such as an install over wireless adb, compress them:
+
+```sh
+bazel build -c dbg --@rules_flutter//flutter:compress_android_debug_program //:my_app_android
+```
+
+Release and profile APKs hold none of these files, so the flag changes nothing there.
 
 #### `flutter_android_app` attributes
 
@@ -2394,7 +2344,7 @@ The bundle on its own is rules_android's `android_application`, built from the s
 <details>
 <summary>Composable rules</summary>
 
-`flutter_android_app` is these rules and rules_android's `android_binary`. [`e2e/android_example`](e2e/android_example/BUILD.bazel) builds an app this way as `:app_bazel_runner`.
+`flutter_android_app` is these rules and rules_android's `android_binary`. [`e2e/apps/android_example`](e2e/apps/android_example/BUILD.bazel) builds an app this way as `:app_bazel_runner`.
 
 ```starlark
 load("@rules_flutter//flutter:android.bzl",
@@ -2725,7 +2675,7 @@ The compiler settings pass through to `flutter_web_bundle`: `profile`, `optimiza
 Two attributes change that:
 
 - `wasm_browsers` names the engines allowed to run the skwasm build. `wasm_browsers = ["blink", "gecko", "webkit"]` serves WebAssembly to Chrome and Edge (`blink`), Firefox (`gecko`) and Safari (`webkit`). Exactly the engines you name are allowed, and unset is Flutter's default. Whether skwasm works well enough in a browser is your judgement, not the rule's. (We measured Safari 27 loading `main.dart.wasm` and rendering it, with `wasm_browsers` naming `webkit`.) The attribute sets `wasmAllowList` in the generated bootstrap. So it is refused alongside a `bootstrap_js` of your own, where you pass `config: {wasmAllowList: {...}}` to `_flutter.loader.load` instead. It is also refused where there is no skwasm build (`compiler = "dart2js"`, `renderer = "canvaskit"`).
-- `js_fallback = False` makes the bundle WebAssembly only. No dart2js compile runs, and nothing the rule generates refers to `main.dart.js`. It is for an app that can't compile under dart2js. dart2js refuses the largest 64-bit integer literal at compile time and throws on `Int64List` at runtime, and the default build fails on the first. `e2e/web_example/int64/wasm_only` is an app that uses both, with `js_fallback = False`. If only part of the app needs WebAssembly, keep the fallback and give dart2js its own variant of that part instead (see [Per-compiler code](#per-compiler-code)).
+- `js_fallback = False` makes the bundle WebAssembly only. No dart2js compile runs, and nothing the rule generates refers to `main.dart.js`. It is for an app that can't compile under dart2js. dart2js refuses the largest 64-bit integer literal at compile time and throws on `Int64List` at runtime, and the default build fails on the first. `e2e/apps/web_example/int64/wasm_only` is an app that uses both, with `js_fallback = False`. If only part of the app needs WebAssembly, keep the fallback and give dart2js its own variant of that part instead (see [Per-compiler code](#per-compiler-code)).
 
 `js_fallback = False` also changes the dev loop. `flutter_bazel run -d chrome` normally compiles with DDC, which produces JavaScript. A WebAssembly-only app would never ship that, so `flutter_bazel run` builds it with dart2wasm instead (see `--wasm` under [The dev tool](#the-dev-tool)). It halves the compile work. `optimization_level_js`, `minify_js`, `frequency_based_minification` and `dump_info` are refused, since nothing would use them.
 
@@ -2779,7 +2729,7 @@ A bundle compiles its program once for each compiler it uses: dart2wasm, dart2js
 
 The program can differ between them. Dart's own way is a conditional import on `dart.library.js_interop`, but that can't give dart2js and dart2wasm different declared types, or different files. For that, each compiler builds its dependencies for its own web platform. One carries the constraint value `@rules_dart//dart/constraints:wasm`, the other `:js`. A library picks its variant with a `select()` on those in its `deps`. This is [rules_dart's mechanism](https://github.com/aran/rules_dart#per-compiler-code), and a Flutter app uses it through `flutter_library` and `flutter_plugin` the same way.
 
-Here a library `ids` is `Int64List` under WebAssembly and `List<int>` under JavaScript. `e2e/web_example/int64` is this app:
+Here a library `ids` is `Int64List` under WebAssembly and `List<int>` under JavaScript. `e2e/apps/web_example/int64` is this app:
 
 ```starlark
 # ids_typed/BUILD.bazel. ids_js/BUILD.bazel is the same, with its own
@@ -2860,7 +2810,7 @@ The platforms are rules_dart's `@rules_dart//dart/platforms:js` and `:wasm`, whi
 
 #### Content-Security-Policy
 
-A `<meta http-equiv="Content-Security-Policy">` in `web/index.html` applies both to the built bundle and to the dev loop (`flutter_bazel run -d chrome`), because the dev loop serves the same page. Measured on `e2e/web_example` with Flutter 3.47:
+A `<meta http-equiv="Content-Security-Policy">` in `web/index.html` applies both to the built bundle and to the dev loop (`flutter_bazel run -d chrome`), because the dev loop serves the same page. Measured on `e2e/apps/web_example` with Flutter 3.47:
 
 | Policy | Built bundle (WebAssembly) | Dev loop (DDC) |
 |---|---|---|
@@ -2914,7 +2864,7 @@ The dev tool reads the policy from `<bundle>.serving.json`, which the build writ
 | Windows | Android | Yes | Yes | rules_android handles the transition |
 | Windows | Web | Yes | Yes | |
 
-The gap is from one desktop OS to another. Flutter publishes no `gen_snapshot` that compiles for Linux or Windows on another OS, so build debug bundles across, or build release on the target OS. [`e2e/cross_compile_example`](e2e/cross_compile_example/MODULE.bazel) builds a Linux bundle on a Mac with the `llvm` module's toolchains.
+The gap is from one desktop OS to another. Flutter publishes no `gen_snapshot` that compiles for Linux or Windows on another OS, so build debug bundles across, or build release on the target OS. [`e2e/apps/cross_compile_example`](e2e/apps/cross_compile_example/BUILD.bazel) builds a Linux bundle on a Mac with the `llvm` module's toolchains.
 
 ### Release builds and permissions
 
@@ -2989,7 +2939,7 @@ unzip -oq bazel-bin/my_app_ios.ipa -d /tmp/ipa && \
   plutil -p "/tmp/ipa/Payload/my_app_ios.app/Info.plist"
 ```
 
-`e2e/macos_example`, `e2e/android_example` and `e2e/ios_example` each have a test that reads the built artifact this way.
+`e2e/apps/macos_example`, `e2e/apps/android_example` and `e2e/apps/ios_example` each have a test that reads the built artifact this way.
 
 ### Add-to-app: iOS and macOS
 
@@ -3073,7 +3023,7 @@ Build the engine in the checkout as usual, with `engine/src/flutter/tools/gn` an
 flutter = use_extension("@rules_flutter//flutter:extensions.bzl", "flutter")
 
 # The release.
-flutter.toolchain(flutter_version = "3.50.0")
+flutter.toolchain(flutter_version = "3.50.1")
 
 # The checkout's framework and the engine built in it, as the SDK named "local".
 flutter.checkout(name = "local")
@@ -3474,7 +3424,7 @@ A font is a file of the package whose `flutter_library` or `flutter_plugin` list
 
 Declares a plugin written in your workspace: its Dart code, and its registration and native code on each platform. Plugins from pub don't need this, because the pub hub declares them.
 
-Each entry of `flutter: plugin: platforms:` is a `flutter_plugin_platform`. This is [`e2e/plugin_example/glass_plugin`](e2e/plugin_example/glass_plugin/BUILD.bazel), whose iOS and macOS code is one Swift library:
+Each entry of `flutter: plugin: platforms:` is a `flutter_plugin_platform`. This is [`e2e/packages/plugin_example/glass_plugin`](e2e/packages/plugin_example/glass_plugin/BUILD.bazel), whose iOS and macOS code is one Swift library:
 
 ```yaml
 # pubspec.yaml
@@ -3613,7 +3563,7 @@ Dart code that imports the plugin goes under the same `select()`, in a `flutter_
 
 A plugin's native code is a target of its own. Swift goes in a `flutter_apple_plugin_library`. Kotlin or Java goes in a `flutter_android_plugin_library`, whose `flutter_engine` is a `flutter_android_engine(neverlink = True)`: the plugin compiles against the engine, and each app ships an engine for its own ABI. An Android app that depends on the plugin packages the library, registers its plugin class, and merges its `manifest` (receivers, services, permissions) into the app's. The library gets a `BuildConfig` in its `java_package`, with `DEBUG` and `BUILD_TYPE` as Gradle would set them for the build's mode.
 
-More plugins in the examples: [`e2e/plugin_example/greeting_plugin`](e2e/plugin_example/greeting_plugin/BUILD.bazel) has a Dart plugin class and no native code. [`e2e/ffi_example`](e2e/ffi_example) has plugins built on Native Assets, and [`multiply_plugin`](e2e/ffi_example/multiply_plugin/BUILD.bazel) there has a Dart plugin class with `native_deps`.
+More plugins in the examples: [`e2e/packages/plugin_example/greeting_plugin`](e2e/packages/plugin_example/greeting_plugin/BUILD.bazel) has a Dart plugin class and no native code. [`e2e/packages/ffi_example`](e2e/packages/ffi_example) has plugins built on Native Assets, and [`multiply_plugin`](e2e/packages/ffi_example/multiply_plugin/BUILD.bazel) there has a Dart plugin class with `native_deps`.
 
 ### flutter_application_variant
 
@@ -3648,7 +3598,7 @@ flutter_macos_app(
 
 ### flutter_test
 
-Compiles and runs widget and unit tests on Flutter's headless test engine, `flutter_tester`, as `flutter test` does. Assertions are on. This is [`e2e/hello_world`](e2e/hello_world/BUILD.bazel)'s:
+Compiles and runs widget and unit tests on Flutter's headless test engine, `flutter_tester`, as `flutter test` does. Assertions are on. This is [`e2e/apps`](e2e/apps/BUILD.bazel)'s:
 
 ```starlark
 flutter_test(
@@ -3727,7 +3677,7 @@ What differs:
 **Where a test runs.** A test runs where its target platform runs, as a `cc_test` does. Its `deps`, native code included, and `flutter_tester` are built for the target platform, and Bazel runs the test on an execution platform that matches it. On a Mac, that is the Mac. To run tests elsewhere, such as on a Linux remote worker:
 
 - `--platforms` builds every test for that platform, and Bazel runs them on a matching execution platform.
-- For one test, wrap it in `platform_transition_test` from `@bazel_lib//lib:transitions.bzl` with `target_platform` set, and tag the `flutter_test` `manual`. `e2e/codegen`'s `:transitioned_native_asset_test` does this.
+- For one test, wrap it in `platform_transition_test` from `@bazel_lib//lib:transitions.bzl` with `target_platform` set, and tag the `flutter_test` `manual`. `e2e/packages`' `//codegen:transitioned_native_asset_test` does this.
 - `exec_group_compatible_with = {"test": [...]}` limits the execution platforms a test may run on, and a tag such as `no-remote-exec` keeps it local. Pin a test this way when its result depends on the machine, as a golden's does, or when it loads an FFI library from `data`.
 - A toolchain of `@bazel_tools//tools/test:default_test_toolchain_type` in your root module changes where every test may run, `flutter_test` included.
 
@@ -3972,12 +3922,21 @@ flutter_web_integration_test(
 
 The `flutter_web_app` arguments (`web_dir`, `base_href`, ...) pass through. The test's program is built as a web app in debug mode whatever `-c` says, served from a directory of its own on the loopback interface, and opened in the browser. By default it loads the renderer from its own bundle (`use_local_canvaskit = True`), as `flutter test` does, so the test does not need `www.gstatic.com`; `use_local_canvaskit = False` loads it from the CDN, as `flutter drive` does. `env` reaches the host runner only.
 
+By default it also serves its fonts itself (`use_local_fonts = True`), so the test does not need `fonts.gstatic.com`. Flutter's web engine fetches Roboto, the Material text font, from that CDN whenever the app's FontManifest has no `Roboto` family, and a Noto fallback font whenever text needs a glyph no loaded font covers (an emoji, a CJK character). Flutter's own engine tests serve both locally, and so does the test:
+
+- **Roboto** is a font of the test's program: the `Roboto-Regular.ttf` of the Flutter release's Material fonts. The engine finds it in the FontManifest and never asks for it. If the application declares a `Roboto` family of its own (see [Fonts](#fonts)), that one is the program's and the test adds none.
+- **The fallback fonts** are served from the test's runfiles by the test's server at `fallback_fonts/` under the page, and the generated `flutter_bootstrap.js` tells the engine to fetch them from there (`fontFallbackBaseUrl`). They are not copied into the bundle: they are a 36 MB download, 36 MB unpacked, and every test would hold its own copy. They are the CIPD package `flutter/flutter_font_fallbacks` at the version the release's `DEPS` names (`bazel run //tools/update_flutter_version` fills it in, and refuses a package that lacks a font the release's engine requests).
+
+Both sets are the Flutter release's, whichever SDK is selected, except that a `flutter.checkout` serves the fallback fonts of its own checkout (`engine/src/flutter/third_party/google_fonts_for_unit_tests`, which `gclient sync` fetches); a checkout that lacks any font its engine's `font_fallback_data.dart` names (no sync yet, one that did not finish, or one from before the table last changed) fails the test's analysis, naming what is missing. They are downloaded only when a test that serves them is built. If the engine asks for a font the set lacks (a custom engine whose font list differs from the release's), the test fails and names the path it asked for: the engine would otherwise log the 404 and draw boxes in place of the glyphs. Set `use_local_fonts = False` to have the engine fetch its fonts from the CDN, as a web app does. A `bootstrap_js` of your own can't take the setting, so with one the build fails unless `use_local_fonts = False`.
+
 - **The browser is pinned:** Chrome for Testing's headless shell, downloaded by version and `sha256` for macOS (arm64, x64), Linux (x64, arm64) and Windows (x64). Only the host's own is downloaded, and only when a web integration test is analysed. A host with no pinned build skips the test, rather than run it in another browser. To use another, pass a `flutter_chrome_runner` of your own as `runner`. `bazel run @rules_flutter//tools/update_chrome_for_testing` prints a newer pin.
 - **The suite is driven over the browser's DevTools protocol**, which a web app has in place of a VM service, so the page opens no port. The browser's profile is deleted and the browser killed when the test ends.
 - **A lost page fails the target, saying why:** the browser exiting (`Chrome exited with code 139`), the page crashing, or the connection closing. A page that never starts the suite fails at the test's timeout, naming the step it didn't reach.
 - **On Linux, the browser uses the pinned Linux runtime's libraries**, never the host's, and the build checks that it needs none the runtime lacks. It runs without Chrome's sandbox, as upstream's headless Chrome does: the sandbox needs unprivileged user namespaces, which Ubuntu has denied by default since 23.10, or Chrome's set-user-ID helper installed by root. Windows is not verified yet.
 
 Tier 2: `flutter_web_app` or `flutter_web_bundle`, `flutter_web_app_integration_test` and `flutter_chrome_runner`. The bootstrap takes `src_import = "relative"`, because a web compile has no file-system root to name the test under.
+
+A test composed of these serves its fonts locally (see above) when the program, the `flutter_application_variant` the bundle is built from, lists `@rules_flutter//flutter/integration_test:web_fonts` in its `deps`; that is all `use_local_fonts = True` adds. Without it the engine fetches its fonts from Google's font CDN, as in any web app. With it, a font the test's server lacks fails the run, and a `bootstrap_js` of your own fails the build, so leave `web_fonts` out of the program's deps to use one. The target is `testonly`, so the program must be too.
 
 #### Android integration tests
 
@@ -4106,7 +4065,7 @@ flutter_android_build(
 | `android_platforms` | The platforms to build for, such as `@rules_android//:armeabi-v7a`, `@rules_android//:arm64-v8a` and `@rules_android//:x86_64`. One platform builds an APK for that ABI, several build one APK with all of them. Naming them in a BUILD file needs a `bazel_dep` on `rules_android`. Required. |
 | `targets` | The targets to build, such as a `flutter_android_app`. Required. |
 
-The rule passes on the files of `targets`, so a test lists it in `data` and finds the APK in its runfiles. Two builds of one APK have the same file name, so a test that reads more than one needs each under its own name. `e2e/plugin_example/android_apk.bzl` gives them one with a symlink.
+The rule passes on the files of `targets`, so a test lists it in `data` and finds the APK in its runfiles. Two builds of one APK have the same file name, so a test that reads more than one needs each under its own name. `e2e/packages/plugin_example/android_apk.bzl` gives them one with a symlink.
 
 ### flutter_android_release
 
@@ -4236,7 +4195,7 @@ dart_pub.from_lock(
 use_repo(dart_pub, "generator_pub_deps")
 ```
 
-It must resolve the packages the shim runner links: `analyzer`, `args`, `bazel_worker`, `build`, `crypto`, `glob`, `logging`, `package_config`, `path`, `pub_semver` and `yaml`. [`e2e/codegen`](e2e/codegen) is the worked example these come from, with generated code in dependency packages and hot reload over regenerated sources. Its `tools/pubspec.yaml` lists those packages.
+It must resolve the packages the shim runner links: `analyzer`, `args`, `bazel_worker`, `build`, `crypto`, `glob`, `logging`, `package_config`, `path`, `pub_semver` and `yaml`. [`e2e/packages/codegen`](e2e/packages/codegen) is the worked example these come from, with generated code in dependency packages and hot reload over regenerated sources. Its `tools/pubspec.yaml` lists those packages.
 
 #### go_router_builder
 
@@ -4366,7 +4325,7 @@ The fields a custom rule most often uses:
 
 | Field | Type | Description |
 |---|---|---|
-| `version` | `str` | The Flutter version, such as `"3.50.0"`. |
+| `version` | `str` | The Flutter version, such as `"3.50.1"`. |
 | `engine_revision` | `str` | The engine commit. |
 | `dart`, `dartaotruntime` | `File` | The bundled Dart SDK's `dart`, and its runtime for AOT snapshots. |
 | `gen_snapshot` | `File` or `None` | The AOT compiler. `None` in debug mode, and for a toolchain that can't compile one. |
@@ -4479,6 +4438,8 @@ bazel run @rules_flutter//tools/dev_tool:flutter_bazel -- run -t //:my_app_macos
 On the web, with neither `--wasm` nor `--no-wasm`, the target decides. A `flutter_web_app` or `flutter_web_bundle` with `js_fallback = False` ships WebAssembly only, so it runs under dart2wasm, and the startup output says so. Any other target runs the DDC dev loop. Under dart2wasm the `app.*` agent commands work, but there is no hot reload: dart2wasm has no incremental compiler and can't swap code into a running module. A restart rebuilds and reloads the page, and an explicit `--hot` is refused. `--no-wasm` on a WebAssembly-only app runs it under DDC anyway, with a warning, and code that only works under WebAssembly (an `Int64List`, say) fails there.
 
 `flutter_bazel build` builds without running. `flutter_bazel attach --debug-url <uri>` attaches to an app that is already running. `--help` on each command lists every flag.
+
+**Options for your app's build go through `--build-arg`.** In `bazel run <options> @rules_flutter//tools/dev_tool:flutter_bazel -- run …`, the options before `--` configure only the build of `flutter_bazel` itself. The tool builds your app with a `bazel build` of its own, which gets only `--config` and `--build-arg`, so give the app's options after `--`: `-- run --build-arg=--//:flavor=paid -t //:my_app_macos`. A compilation mode goes to the tool's own `-c`, as in `-- run -c opt`.
 
 ### Shorter commands with bazel_env
 
@@ -4766,7 +4727,7 @@ On `hello_world` the dump is 1,135 bytes, which we estimate at 300 to 600 tokens
 
 Semantics are off in a Flutter app until something asks for them. The first agent command of any kind turns them on, and they stay on until the app restarts, so the dump needs no setup step. The cost is what any app pays while a screen reader runs: the framework builds the semantics tree for each frame that changes it, and the platform's accessibility layer receives it.
 
-The dump lists every view the app's main isolate renders. A window that runs its own engine, like the second window in `e2e/multi_window_example`, is a separate isolate, which the tool doesn't drive. Like the other agent commands, the dump is refused on a profile or release build, with the reason: the agent extensions are compiled into debug builds only.
+The dump lists every view the app's main isolate renders. A window that runs its own engine, like the second window in `e2e/apps/multi_window_example`, is a separate isolate, which the tool doesn't drive. Like the other agent commands, the dump is refused on a profile or release build, with the reason: the agent extensions are compiled into debug builds only.
 
 #### Reading logs
 
@@ -5064,21 +5025,21 @@ The `e2e/` directory holds working workspaces, each with its own tests:
 | Directory | What it shows |
 |---|---|
 | `e2e/smoke` | The smallest check: the Flutter toolchains resolve. |
-| `e2e/hello_world` | A minimal app on every platform: kernel, AOT, assets, tests, profile builds, macOS, iOS, Android, Linux, Windows and web. |
-| `e2e/asset_bundle` | Every asset a pubspec declares reaching the bundle under the key, variants and platforms `flutter build` gives it. |
-| `e2e/codegen` | Per-file and aggregate code generation, generated code in dependency packages, and hot reload over generated sources. |
-| `e2e/ffi_example` | Every way a Flutter app carries native code: Dart Native Assets, `native_deps`, and a `flutter_plugin` with a Dart plugin class and `native_deps` (`plugin_class`), plus native hot patching. |
-| `e2e/plugin_example` | Pub plugins from the hub, plugins that register a Dart class or a native one, and Android plugin Maven dependencies. |
+| `e2e/apps` (root package, hello_world) | A minimal app on every platform: kernel, AOT, assets, tests, profile builds, macOS, iOS, Android, Linux, Windows and web. |
+| `e2e/packages/asset_bundle` | Every asset a pubspec declares reaching the bundle under the key, variants and platforms `flutter build` gives it. |
+| `e2e/packages/codegen` | Per-file and aggregate code generation, generated code in dependency packages, and hot reload over generated sources. |
+| `e2e/packages/ffi_example` | Every way a Flutter app carries native code: Dart Native Assets, `native_deps`, and a `flutter_plugin` with a Dart plugin class and `native_deps` (`plugin_class`), plus native hot patching. |
+| `e2e/packages/plugin_example` | Pub plugins from the hub, plugins that register a Dart class or a native one, and Android plugin Maven dependencies. |
 | `e2e/pub_resolve` | A monorepo app whose `path:` packages, and a fork of a hosted one, are workspace targets mapped with `resolve`. |
 | `e2e/packages/dual_hub` | Two pub hubs in one module that differ on a package version: one repository per package, at the higher version. |
-| `e2e/macos_example` | A full macOS app with bundle structure checks. |
-| `e2e/ios_example` | An iOS app. Requires Xcode. |
-| `e2e/android_example` | An Android APK built three ways, with APK content checks. |
-| `e2e/desktop_example` | One app built for Linux and for Windows, each three ways, with bundle checks. |
-| `e2e/web_example` | WASM-with-JavaScript-fallback, WASM-only and JavaScript web builds with `web_assets`, and a WASM-only app dart2js can't compile. |
-| `e2e/cross_compile_example` | A Linux bundle cross-compiled from macOS. |
-| `e2e/multi_window_example` | Multi-window macOS and multi-scene iOS with `FlutterEngineGroup`. |
-| `e2e/integration_test` | `package:integration_test` suites run in a real app, reported per test. |
+| `e2e/apps/macos_example` | A full macOS app with bundle structure checks. |
+| `e2e/apps/ios_example` | An iOS app. Requires Xcode. |
+| `e2e/apps/android_example` | An Android APK built three ways, with APK content checks. |
+| `e2e/apps/desktop_example` | One app built for Linux and for Windows, each three ways, with bundle checks. |
+| `e2e/apps/web_example` | WASM-with-JavaScript-fallback, WASM-only and JavaScript web builds with `web_assets`, and a WASM-only app dart2js can't compile. |
+| `e2e/apps/cross_compile_example` | A Linux bundle cross-compiled from macOS. |
+| `e2e/apps/multi_window_example` | Multi-window macOS and multi-scene iOS with `FlutterEngineGroup`. |
+| `e2e/apps/integration_test` | `package:integration_test` suites run in a real app, reported per test. |
 | `e2e/custom_engine` | Builds against a local Flutter checkout and its engine, chosen per build. |
 | `e2e/packages/package_assets` | An app's own package's assets: link hooks deciding which data assets ship, and the Native Assets pipeline end to end with a code asset and a data asset (`own_assets`). |
 | `e2e/external_module` | The published module, from its release archive: every target lists and analyses. |

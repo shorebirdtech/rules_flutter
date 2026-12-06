@@ -1,0 +1,300 @@
+"E2e regression: Flutter apps per platform, what the platform rules make. `//cross_compile_example` is a Linux bundle cross-compiled from macOS with the hermetic LLVM toolchains; `//android_example` is an Android APK built three ways, with APK content checks; `//integration_test` is package:integration_test suites run in a real app, reported per test, by `flutter_*_integration_test`; `//macos_example`, `//ios_example` and `//multi_window_example` are full macOS and iOS apps composed with rules_apple and rules_swift (multi-window and multi-scene with FlutterEngineGroup for the last); the root package is hello_world, a minimal app on every platform (kernel, AOT, assets, tests, profile builds, macOS, iOS, Android, Linux, Windows and web), at the module root as `flutter create` lays one out; `//web_example` is web applications (WASM only, WASM with a JS fallback, and JS); `//desktop_example` is Linux and Windows desktop apps, each with the runner flutter create makes, a Bazel-generated runner and (on Windows) a custom cc_binary runner."
+
+module(name = "rules_flutter_e2e_apps")
+
+bazel_dep(name = "rules_flutter", version = "0.0.0")
+bazel_dep(name = "rules_dart", version = "0.11.0")
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "apple_support", version = "2.12.0")
+bazel_dep(name = "rules_apple", version = "5.4.0")
+bazel_dep(name = "rules_swift", version = "4.2.2")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "rules_kotlin", version = "2.4.21")
+bazel_dep(name = "rules_swift_package_manager", version = "1.25.0")
+
+# rules_apple 5.4.0's macos_extension has no `app_intents` attribute, so a
+# macOS widget extension (`//macos_example/extensions`) cannot carry the App Intents metadata its Control
+# Center control runs. rules_apple's main branch has it (#3112) and no release
+# does yet. An override only applies in the root module: an app that needs
+# this adds it to its own MODULE.bazel. Every Apple app of this module builds
+# on that commit; the packages module, the root and external_module build on
+# the release. Drop it once a rules_apple release has #3112.
+git_override(
+    module_name = "rules_apple",
+    commit = "7610d32139667a06a77d448e6b24b1a34c3e8d2e",
+    remote = "https://github.com/bazelbuild/rules_apple.git",
+)
+
+local_path_override(
+    module_name = "rules_flutter",
+    path = "../..",
+)
+
+flutter = use_extension("@rules_flutter//flutter:extensions.bzl", "flutter")
+flutter.toolchain(flutter_version = "3.50.1")
+
+flutter_pub = use_extension("@rules_flutter//flutter/pub:extensions.bzl", "pub")
+flutter_pub.from_lock(
+    name = "android_deps",
+    lock = "//android_example:pubspec.lock",
+)
+flutter_pub.from_lock(
+    name = "cross_compile_deps",
+    lock = "//cross_compile_example:pubspec.lock",
+)
+flutter_pub.from_lock(
+    name = "desktop_deps",
+    lock = "//desktop_example:pubspec.lock",
+)
+flutter_pub.from_lock(
+    name = "hello_world_deps",
+    lock = "//:pubspec.lock",
+)
+flutter_pub.from_lock(
+    name = "integration_test_deps",
+    lock = "//integration_test:pubspec.lock",
+)
+flutter_pub.from_lock(
+    name = "ios_deps",
+    # A path package with no Bazel build, built from its pubspec.
+    build_from_pubspec = [
+        "ffi_dynamic_plugin",
+        "resource_plugin",
+        "script_phase_plugin",
+        "swift6_plugin",
+    ],
+    lock = "//ios_example:pubspec.lock",
+    # The pins of the Swift packages the Apple plugins depend on
+    # (firebase_core's firebase-ios-sdk), which swift_deps below declares.
+    swift_package_resolved = "//ios_example:Package.resolved",
+)
+flutter_pub.from_lock(
+    name = "macos_deps",
+    lock = "//macos_example:pubspec.lock",
+)
+flutter_pub.from_lock(
+    name = "multi_window_deps",
+    lock = "//multi_window_example:pubspec.lock",
+)
+flutter_pub.from_lock(
+    name = "web_deps",
+    lock = "//web_example:pubspec.lock",
+)
+
+use_repo(flutter, "flutter_ios_engine", "flutter_macos_engine", "flutter_web_sdk")
+
+use_repo(flutter_pub, "android_deps", "cross_compile_deps", "desktop_deps", "hello_world_deps", "integration_test_deps", "ios_deps", "macos_deps", "multi_window_deps", "web_deps")
+
+# Android, as the README's Android section sets it up.
+bazel_dep(name = "rules_android", version = "0.8.1")
+bazel_dep(name = "rules_android_ndk", version = "0.1.5")
+
+# rules_android_ndk 0.1.5, its newest release, links every arm64 library with
+# `-Wl,-z,max-page-size=4096`, and rules_flutter's check of an APK's native
+# libraries refuses them: a device with 16 KB pages cannot load them. Upstream
+# fixed it in efc0c191 (#121); this is a later commit of its main branch. Drop
+# the override for the first release that has the fix.
+git_override(
+    module_name = "rules_android_ndk",
+    commit = "9946c72d5b617115d34dc2efb334f829c558a87b",
+    remote = "https://github.com/bazelbuild/rules_android_ndk.git",
+)
+
+bazel_dep(name = "rules_jvm_external", version = "7.2")
+
+# rules_android starts its tool JVMs with an initial heap as large as the cap
+# (-Xms3G for resource processing, -Xms8g for desugar, D8 and R8), and Windows
+# charges a JVM's initial heap against the commit limit as it starts, so a few
+# at once fail an Android build on a Windows host with "The paging file is too
+# small". The patch keeps every cap and drops the initial sizes; the README's
+# "Building on Windows" asks the same of every Android build on Windows. Drop it
+# once a rules_android release does.
+single_version_override(
+    module_name = "rules_android",
+    patch_strip = 1,
+    patches = [
+        "//patches:rules_android_no_initial_heap.patch",
+        # rules_android puts the -A and -R arguments of `aapt2 link` on its
+        # command line, one per library, and an app with about a hundred
+        # libraries passes Windows' 32,767-character limit. The patch writes -R
+        # to a file by length rather than only past 200 entries, and leaves out
+        # asset directories with nothing to package. Drop it once a
+        # rules_android release does.
+        "//patches:rules_android_aapt2_command_length.patch",
+        # aapt2 on Windows names a file in a subdirectory of an assets
+        # directory with a backslash (`assets/flutter_assets\kernel_blob.bin`),
+        # so the app finds none of its Flutter assets. The patch makes every
+        # path in the linked APK '/'-separated. Applies after the one above.
+        # Drop it once aapt2 or rules_android does.
+        "//patches:rules_android_aapt2_asset_paths.patch",
+    ],
+)
+
+# This module is set up for remote execution (README, "Remote execution"),
+# for android_example's sake: this patch and `bootstrap_impl=script` in
+# .bazelrc. rules_go runs a go_proto_library's protoc step on the first
+# execution platform listed, but builds protoc and its Go plugins for the
+# platform the Go and C++ toolchains resolve to. rules_android's Go tools,
+# built for the Mac, then run Mac binaries on a Linux worker. The patch builds
+# those tools for the platform the step runs on. An override only applies in
+# the root module: an Android app built with remote execution needs it in its
+# own MODULE.bazel. Drop it once a rules_go release does this.
+single_version_override(
+    module_name = "rules_go",
+    patch_strip = 1,
+    patches = ["//patches:rules_go_go_proto_exec_group.patch"],
+)
+
+# The Android SDK and NDK, downloaded at pinned versions and checked against
+# their checksums rather than found on the machine, so the build needs no
+# `ANDROID_HOME` or `ANDROID_NDK_HOME`. `.bazelrc` accepts their licences.
+bazel_dep(name = "hermetic_android_toolchains", version = "0.5.0", dev_dependency = True)
+
+android = use_extension("@hermetic_android_toolchains//:extensions.bzl", "android", dev_dependency = True)
+
+# The Android platform the app compiles against, and the build tools.
+android.sdk(
+    build_tools_version = "35.0.0",
+    version = "35",
+)
+
+# The NDK CC toolchain, used for native and FFI deps built for Android and
+# to strip the engine's native libraries, as a Gradle build does: the NDK
+# Flutter's Gradle plugin builds with. `api_level` is your app's
+# `min_sdk_version` (24 unless you set it).
+android.ndk(
+    api_level = 24,
+    version = "r28c",
+)
+use_repo(android, "androidndk", "androidsdk")
+
+# Every module's `@androidsdk` and `@androidndk` (rules_android's,
+# rules_android_ndk's, rules_flutter's) are these.
+rules_android_sdk = use_extension(
+    "@rules_android//rules/android_sdk_repository:rule.bzl",
+    "android_sdk_repository_extension",
+    dev_dependency = True,
+)
+
+override_repo(rules_android_sdk, "androidsdk")
+
+rules_android_ndk = use_extension(
+    "@rules_android_ndk//:extension.bzl",
+    "android_ndk_repository_extension",
+    dev_dependency = True,
+)
+
+override_repo(rules_android_ndk, "androidndk")
+
+register_toolchains(
+    "@androidndk//:all",
+    "@androidsdk//:all",
+    dev_dependency = True,
+)
+
+# The Swift packages `//ios_example`'s Apple plugins depend on, and its own
+# Swift code (//ios_example/native_firebase) too: one repository of each,
+# declared from Package.swift and Package.resolved, which
+# `bazel run @ios_deps//swift:packages` prints the lines of. The plugins reach
+# the repositories they name through `inject_repo`.
+swift_deps = use_extension("@rules_swift_package_manager//:extensions.bzl", "swift_deps")
+swift_deps.from_package(
+    resolved = "//ios_example:Package.resolved",
+    swift = "//ios_example:Package.swift",
+)
+
+# firebase-ios-sdk (checked at 13.1.1) under explicit Clang modules (.bazelrc).
+# Its header-only `Firebase` target imports FirebaseCore, yet Package.swift has
+# FirebaseCore depend on Firebase, so that `import Firebase` works for any user
+# of FirebaseCore. Each module is precompiled with only its declared
+# dependencies, so `Firebase`'s precompile fails with
+# `'FirebaseCore/FirebaseCore.h' file not found`. These reverse the edge:
+# `Firebase` depends on FirebaseCore, and FirebaseCore's library carries
+# `Firebase` beside it. The `set` restates FirebaseCore's other dependencies
+# as Package.swift declares them; another version may need them changed.
+swift_deps.bazel_target_set_string_list(
+    attr = "deps",
+    target = "@swiftpkg_firebase_ios_sdk//:FirebaseCore.rspm_objc",
+    value = [
+        "@swiftpkg_firebase_ios_sdk//:FirebaseCoreInternal.rspm",
+        "@swiftpkg_googleutilities//:GULEnvironment",
+        "@swiftpkg_googleutilities//:GULLogger",
+    ],
+)
+swift_deps.bazel_target_add(
+    attr = "deps",
+    target = "@swiftpkg_firebase_ios_sdk//:Firebase.rspm_objc",
+    values = [":FirebaseCore.rspm_objc"],
+)
+swift_deps.bazel_target_add(
+    attr = "deps",
+    target = "@swiftpkg_firebase_ios_sdk//:FirebaseCore.rspm.__impl",
+    values = [":Firebase.rspm_objc"],
+)
+use_repo(swift_deps, "swift_package", "swiftpkg_firebase_ios_sdk")
+
+inject_repo(flutter_pub, "swiftpkg_firebase_ios_sdk")
+
+# What android_example's and integration_test's Android builds declare,
+# joining rules_flutter's artifacts in one resolution, with a lock of this
+# module's.
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(
+    name = "rules_flutter_maven",
+    artifacts = [
+        "androidx.annotation:annotation:1.9.1",
+        "androidx.lifecycle:lifecycle-common:2.10.0",
+        "androidx.test.espresso:espresso-core:3.6.1",
+        "androidx.test:rules:1.6.1",
+        "androidx.test:runner:1.6.2",
+        "com.google.guava:guava:28.1-android",
+    ],
+    known_contributing_modules = ["rules_flutter"],
+    lock_file = "//:rules_flutter_maven_install.json",
+    repositories = [
+        "https://maven.google.com",
+        "https://repo1.maven.org/maven2",
+    ],
+)
+use_repo(maven, "rules_flutter_maven")
+
+# Hermetic C++ toolchain for Linux arm64 execution platforms, so a C++ tool
+# built for the exec platform (zipper, xmllint) can be compiled when Bazel runs
+# actions on a Linux arm64 worker. Only the Linux-exec, Linux-target toolchain
+# exists: Mac and iOS builds keep apple_support's toolchain. It is registered
+# only on request, with `--extra_toolchains=@llvm_toolchains//:all` (for
+# example in .bazelrc.user, for builds that run on a Linux arm64 worker):
+# registering it here would make every build fetch llvm-project's sources,
+# which toolchain resolution loads the generated package from.
+#
+# The same module gives `//cross_compile_example` its LLVM cross toolchains
+# for Linux x86_64, so it is a normal dependency. They are not registered here
+# either: the platform `//cross_compile_example:linux_x64_llvm` names them, so
+# only builds for that platform use them, and every other Linux build of the
+# module, on a Linux host as on a Mac, resolves the toolchain it would without
+# them.
+bazel_dep(name = "llvm", version = "0.8.26")
+
+llvm_tc = use_extension("@llvm//extensions:toolchain.bzl", "toolchain", dev_dependency = True)
+llvm_tc.exec(
+    arch = "aarch64",
+    os = "linux",
+)
+llvm_tc.target(
+    arch = "aarch64",
+    os = "linux",
+)
+use_repo(llvm_tc, "llvm_toolchains")
+
+# Explicit Clang modules (.bazelrc) precompile the SDK's system modules. Xcode
+# 27.2's SDKs ship private modules whose Swift interfaces do not compile.
+system_sdk = use_extension("@rules_swift//swift:extensions.bzl", "system_sdk", dev_dependency = True)
+system_sdk.configure_sdks(exclude_modules = {
+    "MacOSX": ["MobileGestaltPrivate"],
+    "iPhoneOS": ["MobileGestaltPrivate"],
+    "iPhoneSimulator": [
+        "CoreAudio_Private",
+        "MobileGestaltPrivate",
+    ],
+})

@@ -92,12 +92,12 @@ change done:
 2. Run the web rendering checks of the e2e suite ([docs/TESTING.md](docs/TESTING.md) § 5).
 3. For web changes, read the output files (`bazel-bin/*/index.html` and the
    like) and confirm what they contain.
-4. For macOS changes, run the runtime test:
-   `bazel test :verify_macos_app_test --test_tag_filters= --strategy=TestRunner=standalone`.
+4. For macOS changes, run the runtime test, in `e2e/apps`:
+   `bazel test --config=machine //macos_example:verify_macos_app_test --strategy=TestRunner=standalone`.
 5. For Linux and Windows changes, run the VM-based visual checks where you can.
 6. For changes to the dev tool's reload path (`tools/dev_tool/lib/run_command.dart`,
    `vm_service_client.dart`, `hot_reload/**`, `session.dart`), check both hot
-   reload and hot restart by hand against `e2e/macos_example` through
+   reload and hot restart by hand against `e2e/apps/macos_example` through
    `flutter_bazel`, as docs/TESTING.md's "Hot reload / hot restart (manual)"
    describes.
 

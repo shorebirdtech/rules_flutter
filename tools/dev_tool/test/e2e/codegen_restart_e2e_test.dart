@@ -10,8 +10,8 @@ import 'dev_tool_e2e_harness.dart';
 import 'editable_workspace.dart';
 
 /// The apps under test.
-const _codegen = E2eApp('codegen');
-const _iosExample = E2eApp('ios_example');
+const _codegen = E2eApp('packages', 'codegen');
+const _iosExample = E2eApp('apps', 'ios_example');
 
 /// A field inserted into a const class whose generated `part` a build-time
 /// generator writes, the way freezed and json_serializable do, then
@@ -53,7 +53,7 @@ void main() {
 
       final dt = await startDevTool(
         workspace: ws.root,
-        target: ':app_ios',
+        target: ws.label(':app_ios'),
         device: 'ios-simulator',
       );
       final start = await dt.waitForEvent(
